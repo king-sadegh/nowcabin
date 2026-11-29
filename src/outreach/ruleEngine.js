@@ -17,7 +17,13 @@ function normalizePersianText(input) {
 }
 
 function getBaseUrl() {
-  return String(process.env.PUBLIC_BASE_URL || 'https://nowcabin.ir').replace(/\/+$/, '');
+  const raw = String(process.env.PUBLIC_BASE_URL || 'https://nowcabin.ir')
+    .trim()
+    .replace(/\/+$/, '');
+  if (!raw || /localhost|127\.0\.0\.1|0\.0\.0\.0/i.test(raw)) {
+    return 'https://nowcabin.ir';
+  }
+  return raw;
 }
 
 function buildReferralLink(phone) {

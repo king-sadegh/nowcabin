@@ -380,7 +380,10 @@
     try {
       const data = await apiFetch(`/api/outreach/contacts/${contactId}/messages`);
       const { contact, messages } = data;
-      const refUrl = `${window.location.origin}/?ref=${encodeURIComponent(contact.phone)}`;
+      const publicOrigin = /localhost|127\.0\.0\.1|^\d+\.\d+\.\d+\.\d+/i.test(window.location.hostname)
+        ? 'https://nowcabin.ir'
+        : window.location.origin;
+      const refUrl = `${publicOrigin}/?ref=${encodeURIComponent(contact.phone)}`;
 
       pane.innerHTML = `
         <div style="display:flex; flex-wrap:wrap; justify-content:space-between; align-items:flex-start; gap:12px; padding-bottom:14px; border-bottom:1px solid var(--border-light);">
@@ -508,7 +511,7 @@
           : `سلام مشاور محترم ${dLabel}`;
         ta.value =
           (ta.value ? ta.value + '\n' : '') +
-          `${greet} 🌹\nلینک دعوت اختصاصی شما در نوکابین (۲ میلیون تخفیف مشتری + ۵٪ پورسانت شما):\n${refUrl}\nمشاهده نمونه‌کارهای واقعی:\n${window.location.origin}/changes.html`;
+          `${greet} 🌹\nلینک دعوت اختصاصی شما در نوکابین (۲ میلیون تخفیف مشتری + ۵٪ پورسانت شما):\n${refUrl}\nمشاهده نمونه‌کارهای واقعی:\n${publicOrigin}/changes.html`;
       });
 
       document.getElementById('insertInviteTemplateBtn')?.addEventListener('click', () => {

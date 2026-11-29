@@ -57,6 +57,7 @@ grep -q "^MELIPAYAMAK_USERNAME=" .env && sed -i "s|^MELIPAYAMAK_USERNAME=.*|MELI
 grep -q "^MELIPAYAMAK_PASSWORD=" .env && sed -i "s|^MELIPAYAMAK_PASSWORD=.*|MELIPAYAMAK_PASSWORD=80c521ed-98e2-49e9-97f9-869c2af8c27c|g" .env || echo "MELIPAYAMAK_PASSWORD=80c521ed-98e2-49e9-97f9-869c2af8c27c" >> .env
 grep -q "^MELIPAYAMAK_TOKEN=" .env && sed -i "s|^MELIPAYAMAK_TOKEN=.*|MELIPAYAMAK_TOKEN=80c521ed-98e2-49e9-97f9-869c2af8c27c|g" .env || echo "MELIPAYAMAK_TOKEN=80c521ed-98e2-49e9-97f9-869c2af8c27c" >> .env
 grep -q "^MELIPAYAMAK_OTP_BODY_ID=" .env && sed -i "s|^MELIPAYAMAK_OTP_BODY_ID=.*|MELIPAYAMAK_OTP_BODY_ID=595982|g" .env || echo "MELIPAYAMAK_OTP_BODY_ID=595982" >> .env
+grep -q "^PUBLIC_BASE_URL=" .env && sed -i "s|^PUBLIC_BASE_URL=.*localhost.*|PUBLIC_BASE_URL=https://nowcabin.ir|g" .env || echo "PUBLIC_BASE_URL=https://nowcabin.ir" >> .env
 
 mkdir -p data uploads
 
