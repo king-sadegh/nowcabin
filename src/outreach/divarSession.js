@@ -432,9 +432,45 @@ class DivarSessionClient {
       }
 
       const pageData = await this.page.evaluate(() => {
+        const descSelectors = [
+          '.kt-description-row__text',
+          '[class*="description-row"] p',
+          '[class*="description"] p',
+        ];
+        let descriptionText = '';
+        for (const sel of descSelectors) {
+          const els = Array.from(document.querySelectorAll(sel));
+          if (els.length > 0) {
+            const joined = els.map((e) => (e.innerText || '').trim()).filter(Boolean).join('\n');
+            if (joined.length > descriptionText.length) {
+              descriptionText = joined;
+            }
+          }
+        }
+
+        const metaRows = [];
+        const rowEls = Array.from(
+          document.querySelectorAll('.kt-base-row, .kt-unexpandable-row')
+        );
+        for (const row of rowEls) {
+          const labelEl =
+            row.querySelector('.kt-base-row__title, .kt-unexpandable-row__title') ||
+            row.firstElementChild;
+          const valueEl =
+            row.querySelector('.kt-base-row__end, .kt-unexpandable-row__value') ||
+            (row.children.length > 1 ? row.lastElementChild : null);
+          const label = (labelEl?.innerText || '').trim();
+          const value = (valueEl && valueEl !== labelEl ? valueEl.innerText || '' : '').trim();
+          if (label && value && label.length <= 40 && value.length <= 80) {
+            metaRows.push({ label, value });
+          }
+        }
+
         return {
           title: (document.querySelector('h1')?.innerText || document.title || '').trim(),
-          bodyText: (document.body?.innerText || '').slice(0, 8000),
+          descriptionText,
+          metaRows,
+          bodyText: (document.body?.innerText || '').slice(0, 16000),
         };
       });
 
@@ -442,6 +478,8 @@ class DivarSessionClient {
         challenge: false,
         url: fullUrl,
         title: pageData.title,
+        descriptionText: pageData.descriptionText || '',
+        metaRows: pageData.metaRows || [],
         bodyText: pageData.bodyText,
         revealedPhone,
       };

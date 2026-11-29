@@ -1,6 +1,10 @@
 const assert = require('node:assert/strict');
 const { evaluateAgentReply, renderCampaignTemplate } = require('../src/outreach/ruleEngine');
 const { outreachManager } = require('../src/outreach/outreachManager');
+const {
+  leadDiscoveryEngine,
+  extractAgentNameFromDivarText,
+} = require('../src/outreach/leadDiscovery');
 const { db } = require('../src/db');
 
 async function runTests() {
@@ -78,12 +82,116 @@ async function runTests() {
   const agentUser = db.prepare('SELECT * FROM users WHERE phone = ?').get(testPhone);
   assert.ok(agentUser && agentUser.role === 'agent', 'Contact should exist in main users table as agent');
 
+  // 8. Test Divar Ad Description Agent Name Extraction (Diverse Real-World Persian Formats)
+  assert.equal(
+    extractAgentNameFromDivarText(
+      'آپارتمان ۱۸۰ متر نیاوران فول امکانات\nکارشناس تخصصی شما از تماس تا تحویل : صدر املاک۹۹۹'
+    ),
+    'صدر'
+  );
+  assert.equal(
+    extractAgentNameFromDivarText(
+      'واحد کلید نخورده در فرمانیه، ویو ابدی\nارادتمند شما مهندس راد'
+    ),
+    'مهندس راد'
+  );
+  assert.equal(
+    extractAgentNameFromDivarText(
+      'فروش آپارتمان ۱۵۰ متری زعفرانیه\nمشاور امور ملکی شما خانم تهرانی ۰۹۱۲۳۴۵۶۷۸۹'
+    ),
+    'خانم تهرانی'
+  );
+  assert.equal(
+    extractAgentNameFromDivarText(
+      'تک واحدی دنج در پاسداران\nپاسخگویی تا ۱۲ شب / علی کرمی'
+    ),
+    'علی کرمی'
+  );
+  assert.equal(
+    extractAgentNameFromDivarText(
+      'آپارتمان ۲۲۰ متر ولنجک\n⚜️ مشاور و همراه شما در منطقه ۱ : جناب آقای مهندس محمدصادق کرمی عزیز ⚜️'
+    ),
+    'مهندس محمدصادق کرمی'
+  );
+  assert.equal(
+    extractAgentNameFromDivarText(
+      'فایل شخصی کلید نزد املاک\nتماس: ۰۹۱۲۱۱۱۲۲۳۳ (حسینی)'
+    ),
+    'حسینی'
+  );
+  assert.equal(
+    extractAgentNameFromDivarText('آپارتمان ۱۱۰ متری', {
+      metaRows: [
+        { label: 'آژانس املاک', value: 'املاک ایوان' },
+        { label: 'مشاور', value: 'امیرحسین شریفی' },
+      ],
+    }),
+    'امیرحسین شریفی'
+  );
+
+  // Reject false positives (property features, Divar generic badges, neighborhood names)
+  assert.equal(
+    extractAgentNameFromDivarText(
+      'فول امکانات، خوش نقشه، سازه مهندسی ساز، مناسب خانم مجرد یا خانواده، پاسخگویی ۲۴ ساعته'
+    ),
+    ''
+  );
+  assert.equal(
+    extractAgentNameFromDivarText('مشاور املاک | فعالیت از تیر ۱۴۰۳\nمشاور تخصصی منطقه نیاوران'),
+    ''
+  );
+
+  // 9. Test _parseDivarPublicPostHtml & Enrichment of Existing Contact in outreach_contacts
+  const divarTestPhone = '09351998877';
+  // First insert without name (simulating an earlier phone-only discovery)
+  leadDiscoveryEngine.upsertDiscoveredLead(
+    {
+      source: 'divar',
+      phone: divarTestPhone,
+      fullName: '',
+      agencyName: '',
+      district: 'منطقه 1',
+      neighborhood: 'نیاوران',
+    },
+    { autoImportToOutreach: true }
+  );
+
+  // Second ad by same phone where agent wrote their name inside descriptionText
+  const parsedDivarPost = leadDiscoveryEngine._parseDivarPublicPostHtml(
+    '<h1>۱۶۵ متر ۳ خواب نیاوران</h1>\nپروفایل مشاور املاک\nاملاک بزرگ پارمیس',
+    {
+      districtLabel: 'منطقه 1',
+      neighborhoodName: 'نیاوران',
+      postUrl: 'https://divar.ir/v/test-post-1',
+      revealedPhone: divarTestPhone,
+      descriptionText:
+        'سند تک برگ شخصی، فرعی دنج نیاوران، ۲ پارکینگ سندی.\nمشاور شما سعیدی\nتماس تا ساعت ۲۴',
+      metaRows: [{ label: 'آژانس املاک', value: 'املاک بزرگ پارمیس' }],
+    }
+  );
+  assert.equal(parsedDivarPost.phone, divarTestPhone);
+  assert.equal(parsedDivarPost.fullName, 'سعیدی');
+  assert.equal(parsedDivarPost.agencyName, 'املاک بزرگ پارمیس');
+
+  leadDiscoveryEngine.upsertDiscoveredLead(parsedDivarPost, { autoImportToOutreach: true });
+
+  const enrichedContact = db
+    .prepare('SELECT * FROM outreach_contacts WHERE phone = ?')
+    .get(divarTestPhone);
+  assert.equal(enrichedContact.full_name, 'سعیدی', 'Existing contact should be enriched with extracted agent name');
+  assert.equal(enrichedContact.agency_name, 'املاک بزرگ پارمیس');
+  assert.equal(
+    renderCampaignTemplate('{{greeting}}', enrichedContact),
+    'سلام سعیدی، مشاور محترم منطقه 1'
+  );
+
   // Cleanup test 09351* rows so production DB stays clean
+  db.prepare(`DELETE FROM discovered_leads WHERE phone LIKE '09351%'`).run();
   db.prepare(`DELETE FROM outreach_contacts WHERE phone LIKE '09351%'`).run();
   db.prepare(`DELETE FROM agent_applications WHERE phone LIKE '09351%'`).run();
   db.prepare(`DELETE FROM users WHERE phone LIKE '09351%'`).run();
 
-  console.log('=== All Outreach Bot Tests Passed Successfully! ===');
+  console.log('=== All Outreach Bot & Divar Name Extraction Tests Passed Successfully! ===');
   process.exit(0);
 }
 

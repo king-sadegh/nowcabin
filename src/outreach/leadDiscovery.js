@@ -188,6 +188,432 @@ function inferDistrictFromText(text, fallbackDistrict = 'منطقه 1') {
   return { district: fallbackDistrict, neighborhood: '' };
 }
 
+const NEIGHBORHOOD_NAMES_SET = new Set(
+  Object.values(NORTH_TEHRAN_DISTRICTS)
+    .flatMap((d) => d.neighborhoods.map((n) => n.name.replace(/\u200c/g, ' ').trim()))
+    .concat([
+      'تهرانپارس',
+      'جنت آباد',
+      'سعادت آباد',
+      'یوسف آباد',
+      'امیر آباد',
+      'امیرآباد',
+      'عباس آباد',
+      'شمس آباد',
+      'سهروردی',
+      'شمیران',
+      'شمیرانات',
+      'تهران',
+    ])
+);
+
+const AGENT_HONORIFICS = new Set(['مهندس', 'آقای', 'اقای', 'خانم', 'دکتر']);
+
+const AGENT_LEADING_FILLERS = new Set([
+  'جناب',
+  'سرکار',
+  'همکار',
+  'گرامی',
+  'عزیز',
+  'محترم',
+  'ارادتمند',
+  'شما',
+  'با',
+  'تشکر',
+  'سپاس',
+  'طرف',
+]);
+
+const AGENT_STOP_BOUNDARY_WORDS = new Set([
+  'املاک',
+  'مسکن',
+  'دپارتمان',
+  'هلدینگ',
+  'گروه',
+  'آژانس',
+  'اژانس',
+  'دفتر',
+  'مشاورین',
+  'مشاوران',
+  'مشاور',
+  'کارشناس',
+  'مدیریت',
+  'پاسخگویی',
+  'پاسخگو',
+  'تماس',
+  'تلفن',
+  'شماره',
+  'همراه',
+  'موبایل',
+  'ساعت',
+  'شبانه',
+  'الی',
+  'تا',
+  'در',
+  'با',
+  'از',
+  'به',
+  'منطقه',
+  'محله',
+  'شعبه',
+  'کد',
+  'داخلی',
+  'فعالیت',
+  'پروفایل',
+  'دیوار',
+  'آگهی',
+  'اگهی',
+  'گزارش',
+  'تومان',
+  'میلیارد',
+  'میلیون',
+  'واتساپ',
+  'تلگرام',
+  'پیامک',
+  'چت',
+]);
+
+const AGENT_FORBIDDEN_WORDS = new Set([
+  'مجرد',
+  'متاهل',
+  'خانواده',
+  'زوج',
+  'سازنده',
+  'ناظر',
+  'ساز',
+  'سازه',
+  'مهندسی',
+  'آرشیتکت',
+  'طراح',
+  'معمار',
+  'مالک',
+  'فروشنده',
+  'خریدار',
+  'مستاجر',
+  'مشتری',
+  'مصرف',
+  'کننده',
+  'همکار',
+  'واسطه',
+  'شخصی',
+  'تخصصی',
+  'ملکی',
+  'امور',
+  'فروش',
+  'اجاره',
+  'رهن',
+  'ودیعه',
+  'خرید',
+  'معاوضه',
+  'تهاتر',
+  'آپارتمان',
+  'اپارتمان',
+  'واحد',
+  'طبقه',
+  'خواب',
+  'خوابه',
+  'متر',
+  'متری',
+  'پارکینگ',
+  'انباری',
+  'آسانسور',
+  'بالکن',
+  'تراس',
+  'لابی',
+  'مشاعات',
+  'استخر',
+  'سونا',
+  'جکوزی',
+  'روف',
+  'گاردن',
+  'فول',
+  'امکانات',
+  'کلید',
+  'نخورده',
+  'نوساز',
+  'بازسازی',
+  'سند',
+  'تک',
+  'برگ',
+  'نقشه',
+  'خوش',
+  'نورگیر',
+  'نور',
+  'ویو',
+  'ابدی',
+  'فرعی',
+  'دنج',
+  'لوکیشن',
+  'تاپ',
+  'شمال',
+  'جنوب',
+  'شرق',
+  'غرب',
+  'مرکز',
+  'تهران',
+  'بازدید',
+  'هماهنگی',
+  'فایل',
+  'موارد',
+  'مشابه',
+  'کمیسیون',
+  'تخفیف',
+  'قیمت',
+  'مقطوع',
+  'فوری',
+  'اکازیون',
+  'زیر',
+  'تایید',
+  'هویت',
+  'همه',
+  'ساعته',
+  'روزی',
+  'شب',
+  'صبح',
+  'ظهر',
+  'عصر',
+  'بدون',
+  'حقوقی',
+  'ارشد',
+  'برتر',
+  'نمونه',
+  'بزرگ',
+  'نوین',
+  'مدرن',
+  'کلاسیک',
+  'لوکس',
+  'سوپر',
+  'ویژه',
+  'اختصاصی',
+  'مستقیم',
+  'رایگان',
+  'تضمینی',
+  'فقط',
+  'لطفا',
+  'پیام',
+  'این',
+  'آن',
+  'همین',
+  'همان',
+  'ایشان',
+  'خود',
+  'بنده',
+  'شما',
+  'ما',
+  'من',
+  'هر',
+  'هیچ',
+  'چند',
+  'کل',
+  'تمام',
+  'کلیه',
+  'سایر',
+  'دیگر',
+  'اول',
+  'دوم',
+  'سوم',
+  'و',
+  'یا',
+]);
+
+/**
+ * Cleans and strictly validates a Persian person/agent name candidate so real-estate adjectives,
+ * neighborhood names, or Divar UI labels are never mistaken for an agent's name.
+ */
+function cleanAndValidatePersianAgentName(rawCandidate) {
+  if (!rawCandidate) return '';
+
+  let s = String(rawCandidate)
+    .replace(/ي/g, 'ی')
+    .replace(/ك/g, 'ک')
+    .replace(/^[\s:*•▪♦⚜✅🔹🔸👈⬅\-–—/|«»()\[\]،,]+/, '');
+
+  // Cut at the first hard delimiter, digit, or emoji/symbol boundary
+  s = s.split(/[\n\r|،,;()«»\[\]<>0-9۰-۹٠-٩+*•▪♦⚜✅🔹🔸📞📱☎️/\\:]/)[0] || '';
+  s = s
+    .replace(/[^\u0600-\u06FF\u200c\s\-]/g, ' ')
+    .replace(/\-+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+
+  if (!s) return '';
+
+  let rawTokens = s.split(' ').map((t) => t.trim()).filter(Boolean);
+
+  // Strip leading polite filler words (e.g. "جناب", "سرکار")
+  while (rawTokens.length > 0 && AGENT_LEADING_FILLERS.has(rawTokens[0].replace(/\u200c/g, ''))) {
+    rawTokens.shift();
+  }
+
+  // Keep tokens until hitting a stop boundary word (e.g. "صدر املاک" -> ["صدر"])
+  const kept = [];
+  for (const tok of rawTokens) {
+    const normTok = tok.replace(/\u200c/g, '');
+    if (AGENT_STOP_BOUNDARY_WORDS.has(normTok)) break;
+    kept.push(tok === 'اقای' ? 'آقای' : tok);
+    if (kept.length >= 4) break;
+  }
+
+  // Strip trailing polite words ("عزیز", "گرامی", "محترم")
+  while (
+    kept.length > 0 &&
+    ['عزیز', 'گرامی', 'محترم', 'شما'].includes(kept[kept.length - 1].replace(/\u200c/g, ''))
+  ) {
+    kept.pop();
+  }
+
+  // Collapse double honorifics like "آقای مهندس کرمی" -> "مهندس کرمی"
+  if (
+    kept.length >= 3 &&
+    (kept[0] === 'آقای' || kept[0] === 'خانم') &&
+    (kept[1] === 'مهندس' || kept[1] === 'دکتر')
+  ) {
+    kept.shift();
+  }
+
+  if (kept.length === 0 || kept.length > 3) return '';
+
+  // Reject if any kept token is a forbidden property/UI word
+  for (const tok of kept) {
+    const normTok = tok.replace(/\u200c/g, '');
+    if (AGENT_FORBIDDEN_WORDS.has(normTok)) return '';
+    if (normTok.length < 2) return '';
+  }
+
+  // Separate optional leading honorific from core name tokens
+  const hasHonorific = AGENT_HONORIFICS.has(kept[0]);
+  const coreTokens = hasHonorific ? kept.slice(1) : kept;
+  if (coreTokens.length === 0) return '';
+
+  const coreJoined = coreTokens.join(' ').replace(/\u200c/g, ' ').trim();
+  if (coreJoined.replace(/\s+/g, '').length < 3) return '';
+  if (NEIGHBORHOOD_NAMES_SET.has(coreJoined)) return '';
+
+  const finalName = kept.join(' ').trim();
+  if (finalName.length < 3 || finalName.length > 32) return '';
+  return finalName;
+}
+
+/**
+ * Isolates the listing description ("توضیحات") block from full Divar page readable text
+ * when DOM-level descriptionText was not provided (e.g. SSR HTML fallback).
+ */
+function extractDivarDescriptionSection(readableText) {
+  const t = String(readableText || '');
+  const markerMatch = t.match(/(?:^|\n)\s*توضیحات\s*\n+([\s\S]{10,6000})/);
+  if (!markerMatch) return '';
+  let section = markerMatch[1];
+  const endMarkers = [
+    /\n\s*موقعیت مکانی/,
+    /\n\s*راهنمای خرید امن/,
+    /\n\s*ثبت تخلف و مشکل آگهی/,
+    /\n\s*گزارش آگهی/,
+    /\n\s*آگهی‌های مشابه/,
+  ];
+  for (const endRx of endMarkers) {
+    const m = section.match(endRx);
+    if (m && typeof m.index === 'number') {
+      section = section.slice(0, m.index);
+    }
+  }
+  return section.trim();
+}
+
+/**
+ * Extracts a real estate agent's full/last name from Divar metadata rows and ad description text.
+ */
+function extractAgentNameFromDivarText(rawText, { metaRows = [], descriptionText = '' } = {}) {
+  // 1. Check structured Divar metadata rows first (e.g. label: "مشاور" / "مشاور املاک")
+  if (Array.isArray(metaRows)) {
+    for (const row of metaRows) {
+      const lbl = String(row?.label || '').trim();
+      const val = String(row?.value || '').trim();
+      if (
+        /^(?:مشاور(?:\s+املاک)?|نام\s+مشاور|کارشناس(?:\s+فروش)?|آگهی‌دهنده)$/.test(lbl) &&
+        !/فعالیت از|پروفایل|همه آگهی/.test(val)
+      ) {
+        const cleaned = cleanAndValidatePersianAgentName(val);
+        if (cleaned) return cleaned;
+      }
+    }
+  }
+
+  const readable = stripHtmlToReadableText(rawText || '');
+  const desc = (descriptionText && descriptionText.trim()) || extractDivarDescriptionSection(readable);
+  // Prioritize the listing description (where agents sign their name), then fall back to full readable text
+  const searchBlocks = desc ? [desc, readable] : [readable];
+
+  for (const block of searchBlocks) {
+    const normalizedBlock = toAsciiDigits(block)
+      .replace(/ي/g, 'ی')
+      .replace(/ك/g, 'ک');
+
+    // Group A: Role / polite closing + explicit separator (: - – — / | 👈 ⬅) + Name
+    const explicitSepPatterns = [
+      /(?:مشاور|کارشناس|ارادتمند|امین\s+و\s+مشاور|همراه\s+شما|پاسخگوی\s+شما)[^\n:|\-–—/👈⬅]{0,38}[:|\-–—/👈⬅]+\s*([^\n]{2,45})/g,
+      /(?:پاسخگویی|پاسخگو)[^\n:|\-–—/]{0,26}[:|\-–—/]+\s*([^\n]{2,40})/g,
+    ];
+    for (const rx of explicitSepPatterns) {
+      let m;
+      while ((m = rx.exec(normalizedBlock)) !== null) {
+        const cleaned = cleanAndValidatePersianAgentName(m[1]);
+        if (cleaned) return cleaned;
+      }
+    }
+
+    // Group B: Role + "شما" WITHOUT colon/dash (very common at the bottom of Divar descriptions: "مشاور شما کرمی", "ارادتمند شما مهندس راد")
+    const shomaPatterns = [
+      /(?:مشاور(?:\s+و\s+همراه|\s+ملکی|\s+امور\s+ملکی|\s+تخصصی|\s+فروش)*|کارشناس(?:\s+فروش|\s+ملکی|\s+امور\s+ملکی|\s+تخصصی)*|ارادتمند|همراه(?:\s+امور\s+ملکی)?|امین(?:\s+و\s+مشاور)?)\s+شما(?:\s+در\s+امور\s+ملکی|\s+تا\s+پایان\s+قرارداد|\s+از\s+تماس\s+تا\s+تحویل)?\s+([^\n:|\-–—/]{2,40})/g,
+    ];
+    for (const rx of shomaPatterns) {
+      let m;
+      while ((m = rx.exec(normalizedBlock)) !== null) {
+        const cleaned = cleanAndValidatePersianAgentName(m[1]);
+        if (cleaned) return cleaned;
+      }
+    }
+
+    // Group C: Role header on one line and agent name on the immediate next line
+    const multiLinePatterns = [
+      /(?:^|\n)\s*(?:مشاور(?:\s+املاک|\s+شما|\s+فروش|\s+ملکی|\s+تخصصی[^\n]{0,18})?|کارشناس(?:\s+فروش|\s+ملکی|\s+تخصصی[^\n]{0,18})?|ارادتمند(?:\s+شما)?)\s*\n+\s*([^\n|]{2,38})/g,
+    ];
+    for (const rx of multiLinePatterns) {
+      let m;
+      while ((m = rx.exec(normalizedBlock)) !== null) {
+        const cleaned = cleanAndValidatePersianAgentName(m[1]);
+        if (cleaned) return cleaned;
+      }
+    }
+
+    // Group D: Honorific + Persian Name inside description (scanning bottom-up since signatures are usually at the end)
+    const lines = normalizedBlock.split('\n').map((l) => l.trim()).filter(Boolean);
+    for (let idx = lines.length - 1; idx >= 0; idx--) {
+      const line = lines[idx];
+      const honRx = /(?:^|[\s|،,/()«»\-–—:*•▪♦⚜✅🔹🔸])((?:مهندس|آقای|اقای|خانم|دکتر)\s+[\u0600-\u06FF\u200c]{2,15}(?:\s+[\u0600-\u06FF\u200c]{2,16})?)(?=$|[\s|،,/()«»\-–—:0-9*•▪♦⚜✅🔹🔸])/g;
+      let hm;
+      while ((hm = honRx.exec(line)) !== null) {
+        const cleaned = cleanAndValidatePersianAgentName(hm[1]);
+        if (cleaned) return cleaned;
+      }
+    }
+
+    // Group E: Name adjacent to mobile number inside description (e.g. "09121234567 کرمی" or "تماس: 09121234567 (رحیمی)" or "کرمی - 09121234567")
+    const phoneAdjPatterns = [
+      /(?:\+98|0098|98|0)?9\d{2}[\s\-._]{0,2}\d{3}[\s\-._]{0,2}\d{4}\s*[\-–—/:|(\s«]{0,4}([\u0600-\u06FF\u200c\s]{3,28})/g,
+      /(?:^|\n)\s*([\u0600-\u06FF\u200c\s]{3,26}?)\s*[\-–—/:|(\s]{1,4}(?:\+98|0098|98|0)?9\d{2}[\s\-._]{0,2}\d{3}[\s\-._]{0,2}\d{4}/g,
+    ];
+    for (const rx of phoneAdjPatterns) {
+      let pm;
+      while ((pm = rx.exec(normalizedBlock)) !== null) {
+        const cleaned = cleanAndValidatePersianAgentName(pm[1]);
+        if (cleaned) return cleaned;
+      }
+    }
+  }
+
+  return '';
+}
+
 /**
  * Parses unstructured text/HTML and extracts real estate agents & agencies around phone numbers or agent labels.
  */
@@ -201,6 +627,7 @@ function heuristicExtractLeadsFromText(rawText, { source = 'web', defaultDistric
     const mobiles = extractIranMobilesFromText(currentLine);
 
     if (mobiles.length > 0) {
+      const nearLines = [lines[i - 2] || '', lines[i - 1] || '', currentLine, lines[i + 1] || ''].filter(Boolean);
       const nearContext = [lines[i - 1] || '', lines[i + 1] || ''].join(' | ');
       let agencyName = '';
       let fullName = '';
@@ -213,14 +640,7 @@ function heuristicExtractLeadsFromText(rawText, { source = 'web', defaultDistric
           .slice(0, 40);
       }
 
-      const agentRx = /(?:مشاور(?:\s+شما|\s+تخصصی|\s+ملکی)?|مهندس|کارشناس(?:\s+فروش)?|مدیریت)\s*[:\-]?\s*([\u0600-\u06FF\s]{3,28})/;
-      const agentMatch = currentLine.match(agentRx) || nearContext.match(agentRx);
-      if (agentMatch) {
-        const cand = agentMatch[1].trim().split(/[|،,\-\n0-9۰-۹(]/)[0].trim();
-        if (cand && !/املاک|مسکن|منطقه|تهران|فروش|آپارتمان/.test(cand)) {
-          fullName = cand.slice(0, 35);
-        }
-      }
+      fullName = extractAgentNameFromDivarText(nearLines.join('\n'));
 
       const lineLoc = inferDistrictFromText(currentLine, '');
       const loc = lineLoc.neighborhood ? lineLoc : inferDistrictFromText(nearContext, defaultDistrict);
@@ -482,7 +902,9 @@ class LeadDiscoveryEngine {
 
     let imported = false;
     if (autoImportToOutreach && phone && phone !== config.ADMIN_PHONE) {
-      const contactExists = db.prepare('SELECT id FROM outreach_contacts WHERE phone = ?').get(phone);
+      const contactExists = db
+        .prepare('SELECT id, full_name, agency_name FROM outreach_contacts WHERE phone = ?')
+        .get(phone);
       if (!contactExists) {
         db.prepare(`
           INSERT INTO outreach_contacts (phone, full_name, agency_name, district, notes)
@@ -495,6 +917,13 @@ class LeadDiscoveryEngine {
           `استخراج خودکار (${lead.source === 'divar' ? 'دیوار' : 'وب'}) - ${neighborhood}`
         );
         imported = true;
+      } else if (fullName || agencyName) {
+        db.prepare(`
+          UPDATE outreach_contacts
+          SET full_name = CASE WHEN (full_name IS NULL OR full_name = '') AND ? != '' THEN ? ELSE full_name END,
+              agency_name = CASE WHEN (agency_name IS NULL OR agency_name = '') AND ? != '' THEN ? ELSE agency_name END
+          WHERE id = ?
+        `).run(fullName, fullName, agencyName, agencyName, contactExists.id);
       }
       db.prepare('UPDATE discovered_leads SET imported_to_outreach = 1 WHERE id = ?').run(leadId);
     }
@@ -552,7 +981,27 @@ class LeadDiscoveryEngine {
           overrideTitle: postDetail.title || '',
           revealedPhone: postDetail.revealedPhone || '',
           fallbackAgency: cardAgency,
+          descriptionText: postDetail.descriptionText || '',
+          metaRows: postDetail.metaRows || [],
         });
+
+        // Optional AI fallback when a phone was found on Divar, description exists, and heuristic name is still empty
+        if (
+          parsed &&
+          parsed.phone &&
+          !parsed.fullName &&
+          (process.env.GEMINI_API_KEY || config.GEMINI_API_KEY)
+        ) {
+          const aiChunk = postDetail.descriptionText || postDetail.bodyText || '';
+          const aiCandidates = await aiExtractLeadsIfConfigured(aiChunk, districtLabel);
+          const aiNamed = aiCandidates.find((c) => cleanAndValidatePersianAgentName(c.fullName));
+          if (aiNamed) {
+            parsed.fullName = cleanAndValidatePersianAgentName(aiNamed.fullName);
+            if (!parsed.agencyName && aiNamed.agencyName) {
+              parsed.agencyName = aiNamed.agencyName;
+            }
+          }
+        }
 
         if (parsed) {
           const r = this.upsertDiscoveredLead(parsed, { autoImportToOutreach: autoImport });
@@ -606,20 +1055,45 @@ class LeadDiscoveryEngine {
 
   _parseDivarPublicPostHtml(
     htmlOrText,
-    { districtLabel, neighborhoodName, postUrl, overrideTitle = '', revealedPhone = '', fallbackAgency = '' }
+    {
+      districtLabel,
+      neighborhoodName,
+      postUrl,
+      overrideTitle = '',
+      revealedPhone = '',
+      fallbackAgency = '',
+      descriptionText = '',
+      metaRows = [],
+    }
   ) {
     const readable = stripHtmlToReadableText(htmlOrText);
+    const combinedText = descriptionText ? `${readable}\n${descriptionText}` : readable;
 
     const titleMatch = String(htmlOrText).match(/<title[^>]*>([^<]+)<\/title>/i);
     const title = overrideTitle || (titleMatch ? titleMatch[1].replace(/\|.*$/, '').trim() : '');
 
     let agencyName = fallbackAgency || '';
-    let fullName = '';
 
-    // Divar post structure often has: "پروفایل مشاور املاک \n املاک نهصدو نودونه" or "آژانس املاک ..."
-    const profileAgencyMatch = readable.match(/پروفایل مشاور املاک\s*\n+\s*([^\n|]{2,40})/);
-    if (profileAgencyMatch && profileAgencyMatch[1]) {
-      agencyName = profileAgencyMatch[1].trim();
+    // 1. Check structured Divar metaRows for agency name first
+    if (Array.isArray(metaRows)) {
+      for (const row of metaRows) {
+        const lbl = String(row?.label || '').trim();
+        const val = String(row?.value || '').trim();
+        if (/^(?:آژانس\s+املاک|دفتر\s+املاک|دپارتمان)$/.test(lbl) && val && !/فعالیت از/.test(val)) {
+          agencyName = val.startsWith('املاک') || val.startsWith('مسکن') || val.startsWith('دپارتمان')
+            ? val
+            : `املاک ${val}`;
+          break;
+        }
+      }
+    }
+
+    // 2. Divar post structure often has: "پروفایل مشاور املاک \n املاک نهصدو نودونه" or "آژانس املاک ..."
+    if (!agencyName) {
+      const profileAgencyMatch = readable.match(/پروفایل مشاور املاک\s*\n+\s*([^\n|]{2,40})/);
+      if (profileAgencyMatch && profileAgencyMatch[1]) {
+        agencyName = profileAgencyMatch[1].trim();
+      }
     }
 
     if (!agencyName) {
@@ -628,7 +1102,7 @@ class LeadDiscoveryEngine {
         /(?:دپارتمان|مشاورین املاک|دفتر املاک|املاک|مسکن)\s+([\u0600-\u06FF0-9\s]{2,32})/,
       ];
       for (const rx of agencyPatterns) {
-        const m = readable.match(rx);
+        const m = combinedText.match(rx);
         if (m && m[1]) {
           const val = m[1].trim().split(/\n|\||،/)[0].trim();
           if (val && val.length <= 36 && !/دیوار|تهران|آپارتمان|فروش|فعالیت از/.test(val)) {
@@ -639,30 +1113,21 @@ class LeadDiscoveryEngine {
       }
     }
 
-    const agentPatterns = [
-      /(?:کارشناس(?:\s+تخصصی)?(?:\s+شما)?[^:\n]{0,20}|مشاور(?:\s+تخصصی|\s+ملکی|\s+شما)?|مهندس)\s*[:\-]\s*([\u0600-\u06FF\s]{3,28})/,
-      /مشاور(?:\s+املاک)?\s*\n+\s*([\u0600-\u06FF\s]{3,28})/,
-    ];
-    for (const rx of agentPatterns) {
-      const m = readable.match(rx);
-      if (m && m[1]) {
-        const val = m[1].trim().split(/\n|\||،|09|۰۹|املاک|مسکن|فعالیت از/)[0].trim();
-        if (val && val.length >= 3 && val.length <= 30 && !/دیوار|گزارش|آگهی|تومان|پروفایل/.test(val)) {
-          fullName = val;
-          break;
-        }
-      }
-    }
+    // Extract agent's personal name from metaRows, description ("توضیحات"), or post body
+    const fullName = extractAgentNameFromDivarText(readable, {
+      metaRows,
+      descriptionText,
+    });
 
     const mobiles = [];
     if (revealedPhone) {
       const normRev = config.normalizePhone(revealedPhone);
       if (config.isValidIranMobile(normRev)) mobiles.push(normRev);
     }
-    for (const m of extractIranMobilesFromText(readable)) {
+    for (const m of extractIranMobilesFromText(combinedText)) {
       if (!mobiles.includes(m)) mobiles.push(m);
     }
-    const landlines = extractTehranLandlines(readable);
+    const landlines = extractTehranLandlines(combinedText);
 
     if (!fullName && !agencyName && mobiles.length === 0) {
       return null;
@@ -1065,26 +1530,42 @@ class LeadDiscoveryEngine {
 
   importAllMobileLeadsToOutreach() {
     const rows = db
-      .prepare("SELECT * FROM discovered_leads WHERE phone != '' AND imported_to_outreach = 0")
+      .prepare("SELECT * FROM discovered_leads WHERE phone != ''")
       .all();
 
     let imported = 0;
     for (const r of rows) {
-      const exists = db.prepare('SELECT id FROM outreach_contacts WHERE phone = ?').get(r.phone);
-      if (!exists && r.phone !== config.ADMIN_PHONE) {
+      if (r.phone === config.ADMIN_PHONE) continue;
+      const exists = db
+        .prepare('SELECT id, full_name, agency_name FROM outreach_contacts WHERE phone = ?')
+        .get(r.phone);
+      const cleanName = String(r.full_name || '').trim();
+      const cleanAgency = String(r.agency_name || '').trim();
+
+      if (!exists) {
         db.prepare(`
           INSERT INTO outreach_contacts (phone, full_name, agency_name, district, notes)
           VALUES (?, ?, ?, ?, ?)
         `).run(
           r.phone,
-          r.full_name || '',
-          r.agency_name || '',
+          cleanName,
+          cleanAgency,
           r.district || 'منطقه 1',
           `استخراج خودکار (${r.source === 'divar' ? 'دیوار' : 'وب'}) - ${r.neighborhood || ''}`
         );
         imported++;
+      } else if (cleanName || cleanAgency) {
+        db.prepare(`
+          UPDATE outreach_contacts
+          SET full_name = CASE WHEN (full_name IS NULL OR full_name = '') AND ? != '' THEN ? ELSE full_name END,
+              agency_name = CASE WHEN (agency_name IS NULL OR agency_name = '') AND ? != '' THEN ? ELSE agency_name END
+          WHERE id = ?
+        `).run(cleanName, cleanName, cleanAgency, cleanAgency, exists.id);
       }
-      db.prepare('UPDATE discovered_leads SET imported_to_outreach = 1 WHERE id = ?').run(r.id);
+
+      if (!r.imported_to_outreach) {
+        db.prepare('UPDATE discovered_leads SET imported_to_outreach = 1 WHERE id = ?').run(r.id);
+      }
     }
     return { ok: true, imported };
   }
@@ -1096,5 +1577,7 @@ module.exports = {
   leadDiscoveryEngine,
   NORTH_TEHRAN_DISTRICTS,
   extractIranMobilesFromText,
+  extractAgentNameFromDivarText,
+  cleanAndValidatePersianAgentName,
   heuristicExtractLeadsFromText,
 };
