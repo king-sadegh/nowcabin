@@ -1258,8 +1258,9 @@
       limit: '150',
     });
     const data = await apiFetch(`/api/outreach/discovery/overview?${qs.toString()}`);
-    const { districtsCatalog, latestJob, stats, leads } = data;
+    const { divarSession, districtsCatalog, latestJob, stats, leads } = data;
     const isRunning = latestJob && latestJob.status === 'running';
+    const dv = divarSession || { status: 'disconnected', contactsRevealedToday: 0 };
 
     subContainer.innerHTML = `
       <!-- KPI Summary -->

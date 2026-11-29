@@ -1,6 +1,12 @@
+const http = require('http');
+const https = require('https');
+const { HttpsProxyAgent } = require('https-proxy-agent');
+const { SocksProxyAgent } = require('socks-proxy-agent');
 const { GoogleGenAI } = require('@google/genai');
 const config = require('../config');
-const { db } = require('../db');
+const { db, getSetting } = require('../db');
+const { vlessTunnel } = require('./vlessTunnel');
+const { divarSession } = require('./divarSession');
 
 /**
  * Northern Tehran neighborhoods (above Enghelab St: Districts 1 to 8)
@@ -298,6 +304,15 @@ ${textChunk.slice(0, 12000)}`;
   }
 }
 
+function isRealAntiBotPage(html, status = 200) {
+  if (status === 403 || status === 429 || status === 503) {
+    return /captcha|cf-chl|ربات نیستم|کپچا/i.test(html || '');
+  }
+  // Check only visible text (excluding <script> bundles that contain captcha SDK strings)
+  const visible = stripHtmlToReadableText(html || '').slice(0, 3000);
+  return /من ربات نیستم|لطفا تایید کنید که انسان هستید|کد امنیتی زیر را وارد/i.test(visible);
+}
+
 async function fetchTextSafe(url, options = {}, timeoutMs = 10000) {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
@@ -311,15 +326,82 @@ async function fetchTextSafe(url, options = {}, timeoutMs = 10000) {
         ...(options.headers || {}),
       },
     });
+    const text = await res.text().catch(() => '');
     if (!res.ok) {
-      return { ok: false, status: res.status, text: '' };
+      return { ok: false, status: res.status, text };
     }
-    const text = await res.text();
     return { ok: true, status: res.status, text };
   } catch (err) {
     return { ok: false, status: 0, text: '', error: err.message };
   } finally {
     clearTimeout(timer);
+  }
+}
+
+/**
+ * Fetches external search engines (DuckDuckGo / Bing / Google) through the configured VLESS/Trojan/SOCKS proxy
+ * if direct access from the Iran VPS fails or times out.
+ */
+async function fetchSearchEngineHtml(targetUrl, timeoutMs = 10000) {
+  const direct = await fetchTextSafe(targetUrl, {}, 5500);
+  if (direct.ok && direct.text && direct.text.length > 500) {
+    return direct;
+  }
+
+  const rawProxy = getSetting('outreach_wa_proxy_url', '');
+  if (!rawProxy) return direct;
+
+  try {
+    const resolved = await vlessTunnel.resolveProxyUrl(rawProxy);
+    if (!resolved) return direct;
+    const agent = resolved.startsWith('socks')
+      ? new SocksProxyAgent(resolved)
+      : new HttpsProxyAgent(resolved);
+
+    return await new Promise((resolve) => {
+      const parsed = new URL(targetUrl);
+      const lib = parsed.protocol === 'https:' ? https : http;
+      const req = lib.request(
+        targetUrl,
+        {
+          method: 'GET',
+          agent,
+          timeout: timeoutMs,
+          headers: {
+            'User-Agent': USER_AGENT,
+            'Accept-Language': 'fa-IR,fa;q=0.9,en;q=0.8',
+          },
+        },
+        (res) => {
+          // Follow single 301/302 redirect if present
+          if (res.statusCode >= 300 && res.statusCode < 400 && res.headers.location) {
+            const nextUrl = new URL(res.headers.location, targetUrl).toString();
+            res.resume();
+            fetchTextSafe(nextUrl, {}, timeoutMs).then(resolve);
+            return;
+          }
+          let body = '';
+          res.on('data', (chunk) => {
+            if (body.length < 350000) body += chunk.toString('utf8');
+          });
+          res.on('end', () => {
+            resolve({
+              ok: (res.statusCode || 0) >= 200 && (res.statusCode || 0) < 400,
+              status: res.statusCode || 0,
+              text: body,
+            });
+          });
+        }
+      );
+      req.on('timeout', () => {
+        req.destroy();
+        resolve({ ok: false, status: 0, text: '' });
+      });
+      req.on('error', () => resolve({ ok: false, status: 0, text: '' }));
+      req.end();
+    });
+  } catch {
+    return direct;
   }
 }
 
@@ -421,118 +503,165 @@ class LeadDiscoveryEngine {
   }
 
   /**
-   * Engine 1: Collects unique active real-estate agents & agencies from public Divar listings
-   * in Northern Tehran neighborhoods (without touching auth-gated contact endpoints or CAPTCHAs).
+   * Engine 1: Uses the persistent Chromium Divar browser (logged-in with user's phone if connected,
+   * or public mode if not) to collect unique real-estate agents & phone numbers in Northern Tehran.
    */
   async crawlDivarNeighborhood(districtId, nb, jobState, autoImport) {
     const dObj = NORTH_TEHRAN_DISTRICTS[districtId];
     const districtLabel = dObj?.label || `منطقه ${districtId}`;
 
-    // Fetch public neighborhood apartment-sell page on Divar
+    // Prefer real Chromium Divar session (renders SPA cards & reveals phones when user is logged in)
+    try {
+      const navRes = await divarSession.fetchNeighborhoodPostLinks(nb.divarSlug);
+      jobState.pagesScanned++;
+
+      if (navRes.challenge) {
+        this._appendJobLog(jobState, `🛑 دیوار در ${nb.name} کپچای واقعی نمایش داد؛ با رعایت قوانین امنیتی متوقف شد.`);
+        return;
+      }
+
+      const cards = (navRes.cards || []).slice(0, 14);
+      let addedInNb = 0;
+
+      for (const card of cards) {
+        if (this.stopRequested) break;
+
+        // Quick pre-extract agency from card summary text (e.g. "املاک پارمیس در نیاوران")
+        let cardAgency = '';
+        const cardAgencyMatch = (card.cardText || '').match(/(?:آژانس\s+|دپارتمان\s+)?(?:املاک|مسکن)\s+[^\n«»|]{2,28}/);
+        if (cardAgencyMatch) {
+          cardAgency = cardAgencyMatch[0].replace(/\s+در\s+.*$/, '').trim();
+        }
+
+        // Open post in Chromium (and click "اطلاعات تماس" if user logged into Divar & within safe daily limit)
+        const postDetail = await divarSession.inspectPostAndMaybeRevealPhone(card.href, {
+          revealContact: divarSession.status === 'logged_in',
+          dailyRevealLimit: 40,
+        });
+        jobState.pagesScanned++;
+
+        if (postDetail.challenge) {
+          this._appendJobLog(jobState, `🛑 دیوار هنگام مشاهده تماس کپچا نشان داد؛ ادامه کلیک تماس متوقف شد.`);
+          break;
+        }
+
+        const parsed = this._parseDivarPublicPostHtml(postDetail.bodyText || '', {
+          districtLabel,
+          neighborhoodName: nb.name,
+          postUrl: postDetail.url || `https://divar.ir${card.href}`,
+          overrideTitle: postDetail.title || '',
+          revealedPhone: postDetail.revealedPhone || '',
+          fallbackAgency: cardAgency,
+        });
+
+        if (parsed) {
+          const r = this.upsertDiscoveredLead(parsed, { autoImportToOutreach: autoImport });
+          this._recordStats(jobState, r);
+          if (r.saved) addedInNb++;
+        }
+
+        // Polite human delay (1.8s - 3.2s) so logged-in Divar account stays safe
+        await new Promise((res) => setTimeout(res, 1800 + Math.floor(Math.random() * 1400)));
+      }
+
+      if (cards.length > 0) return;
+    } catch (browserErr) {
+      this._appendJobLog(jobState, `ℹ️ تلاش با درخواست مستقیم وب برای ${nb.name}...`);
+    }
+
+    // Fallback: plain HTTP SSR fetch with fixed anti-bot check (no false-positive on JS bundle strings)
     const listUrl = `https://divar.ir/s/tehran/buy-apartment/${nb.divarSlug}`;
     const pageRes = await fetchTextSafe(listUrl, {}, 12000);
     jobState.pagesScanned++;
 
-    if (!pageRes.ok || !pageRes.text) {
-      this._appendJobLog(jobState, `⚠️ عدم پاسخ صفحه عمومی دیوار برای ${nb.name} (کد ${pageRes.status || 'شبکه'})`);
+    if (!pageRes.ok || !pageRes.text || isRealAntiBotPage(pageRes.text, pageRes.status)) {
       return;
     }
 
-    // Check if gated by anti-bot challenge -> respect immediately and skip
-    if (/captcha|کپچا|ربات نیستم|cf-chl/i.test(pageRes.text)) {
-      this._appendJobLog(jobState, `🛑 صفحه ${nb.name} در دیوار دارای بررسی امنیتی بود؛ طبق قوانین امنیتی رد شد.`);
-      return;
-    }
-
-    // 1. Extract post tokens/links (/v/...) from the public listing HTML
     const postPaths = Array.from(
-      new Set(
-        (pageRes.text.match(/\/v\/[^"'\s<>]{4,120}/g) || []).map((p) => p.split('?')[0])
-      )
-    ).slice(0, 14);
+      new Set((pageRes.text.match(/\/v\/[^"'\s<>]{4,120}/g) || []).map((p) => p.split('?')[0]))
+    ).slice(0, 12);
 
-    // Also parse any embedded JSON state (PRELOADED_STATE / NEXT_DATA) on the listing page
-    const listingPhones = heuristicExtractLeadsFromText(pageRes.text, {
-      source: 'divar',
-      defaultDistrict: districtLabel,
-      defaultNeighborhood: nb.name,
-      sourceUrl: listUrl,
-    });
-    for (const l of listingPhones) {
-      this._recordStats(jobState, this.upsertDiscoveredLead(l, { autoImportToOutreach: autoImport }));
-    }
-
-    // 2. Inspect up to 14 public post pages per neighborhood to extract unique Agent Name, Agency Name, and public description phones
     for (const relPath of postPaths) {
       if (this.stopRequested) break;
       const postUrl = `https://divar.ir${relPath}`;
       const postRes = await fetchTextSafe(postUrl, {}, 10000);
       jobState.pagesScanned++;
-
-      if (!postRes.ok || !postRes.text) continue;
-      if (/captcha|کپچا|ربات نیستم/i.test(postRes.text)) break;
+      if (!postRes.ok || !postRes.text || isRealAntiBotPage(postRes.text, postRes.status)) continue;
 
       const parsedPost = this._parseDivarPublicPostHtml(postRes.text, {
         districtLabel,
         neighborhoodName: nb.name,
         postUrl,
       });
-
       if (parsedPost) {
         this._recordStats(
           jobState,
           this.upsertDiscoveredLead(parsedPost, { autoImportToOutreach: autoImport })
         );
       }
-
-      // Polite human delay between public page reads (700ms)
       await new Promise((r) => setTimeout(r, 700));
     }
   }
 
-  _parseDivarPublicPostHtml(html, { districtLabel, neighborhoodName, postUrl }) {
-    const readable = stripHtmlToReadableText(html);
+  _parseDivarPublicPostHtml(
+    htmlOrText,
+    { districtLabel, neighborhoodName, postUrl, overrideTitle = '', revealedPhone = '', fallbackAgency = '' }
+  ) {
+    const readable = stripHtmlToReadableText(htmlOrText);
 
-    // Extract title
-    const titleMatch = html.match(/<title[^>]*>([^<]+)<\/title>/i);
-    const title = titleMatch ? titleMatch[1].replace(/\|.*$/, '').trim() : '';
+    const titleMatch = String(htmlOrText).match(/<title[^>]*>([^<]+)<\/title>/i);
+    const title = overrideTitle || (titleMatch ? titleMatch[1].replace(/\|.*$/, '').trim() : '');
 
-    // Extract agency & agent from Divar public post metadata rows (e.g. "آژانس املاک ...", "مشاور ...")
-    let agencyName = '';
+    let agencyName = fallbackAgency || '';
     let fullName = '';
 
-    const agencyPatterns = [
-      /آژانس املاک\s*[:\n\t ]+([^\n|<>]{2,40})/,
-      /(?:دپارتمان|مشاورین املاک|دفتر املاک|املاک|مسکن)\s+([\u0600-\u06FF0-9\s]{2,32})/,
-    ];
-    for (const rx of agencyPatterns) {
-      const m = readable.match(rx);
-      if (m && m[1]) {
-        const val = m[1].trim().split(/\n|\||،/)[0].trim();
-        if (val && val.length <= 36 && !/دیوار|تهران|آپارتمان|فروش/.test(val)) {
-          agencyName = val.startsWith('املاک') || val.startsWith('مسکن') ? val : `املاک ${val}`;
-          break;
+    // Divar post structure often has: "پروفایل مشاور املاک \n املاک نهصدو نودونه" or "آژانس املاک ..."
+    const profileAgencyMatch = readable.match(/پروفایل مشاور املاک\s*\n+\s*([^\n|]{2,40})/);
+    if (profileAgencyMatch && profileAgencyMatch[1]) {
+      agencyName = profileAgencyMatch[1].trim();
+    }
+
+    if (!agencyName) {
+      const agencyPatterns = [
+        /آژانس املاک\s*[:\n\t ]+([^\n|<>]{2,40})/,
+        /(?:دپارتمان|مشاورین املاک|دفتر املاک|املاک|مسکن)\s+([\u0600-\u06FF0-9\s]{2,32})/,
+      ];
+      for (const rx of agencyPatterns) {
+        const m = readable.match(rx);
+        if (m && m[1]) {
+          const val = m[1].trim().split(/\n|\||،/)[0].trim();
+          if (val && val.length <= 36 && !/دیوار|تهران|آپارتمان|فروش|فعالیت از/.test(val)) {
+            agencyName = val.startsWith('املاک') || val.startsWith('مسکن') ? val : `املاک ${val}`;
+            break;
+          }
         }
       }
     }
 
     const agentPatterns = [
-      /مشاور(?:\s+املاک)?\s*[:\n\t ]+([\u0600-\u06FF\s]{3,30})/,
-      /(?:کارشناس(?:\s+تخصصی|\s+فروش)?|مشاور\s+شما|مهندس)\s*[:\-]?\s*([\u0600-\u06FF\s]{3,28})/,
+      /(?:کارشناس(?:\s+تخصصی)?(?:\s+شما)?[^:\n]{0,20}|مشاور(?:\s+تخصصی|\s+ملکی|\s+شما)?|مهندس)\s*[:\-]\s*([\u0600-\u06FF\s]{3,28})/,
+      /مشاور(?:\s+املاک)?\s*\n+\s*([\u0600-\u06FF\s]{3,28})/,
     ];
     for (const rx of agentPatterns) {
       const m = readable.match(rx);
       if (m && m[1]) {
-        const val = m[1].trim().split(/\n|\||،|09|۰۹/)[0].trim();
-        if (val && val.length >= 3 && val.length <= 32 && !/املاک|مسکن|دیوار|گزارش|آگهی|تومان/.test(val)) {
+        const val = m[1].trim().split(/\n|\||،|09|۰۹|املاک|مسکن|فعالیت از/)[0].trim();
+        if (val && val.length >= 3 && val.length <= 30 && !/دیوار|گزارش|آگهی|تومان|پروفایل/.test(val)) {
           fullName = val;
           break;
         }
       }
     }
 
-    // Check if agent wrote their mobile phone inside the public post description
-    const mobiles = extractIranMobilesFromText(readable);
+    const mobiles = [];
+    if (revealedPhone) {
+      const normRev = config.normalizePhone(revealedPhone);
+      if (config.isValidIranMobile(normRev)) mobiles.push(normRev);
+    }
+    for (const m of extractIranMobilesFromText(readable)) {
+      if (!mobiles.includes(m)) mobiles.push(m);
+    }
     const landlines = extractTehranLandlines(readable);
 
     if (!fullName && !agencyName && mobiles.length === 0) {
@@ -553,8 +682,8 @@ class LeadDiscoveryEngine {
   }
 
   /**
-   * Engine 2: Crawls open web search results & public Tehran real estate directories
-   * for mobile numbers (09...), agent names, and agency names in Northern Tehran neighborhoods.
+   * Engine 2: Crawls open web search results (via VLESS/Trojan proxy when needed on Iran VPS)
+   * & public Iranian real estate directories for mobile numbers (09...), agent names, and agencies.
    */
   async crawlPublicWebNeighborhood(districtId, nb, jobState, autoImport) {
     const dObj = NORTH_TEHRAN_DISTRICTS[districtId];
@@ -562,13 +691,13 @@ class LeadDiscoveryEngine {
 
     const queries = [
       `مشاور املاک ${nb.name} تهران 0912`,
-      `آژانس املاک ${nb.name} شماره تماس همراه 0912`,
-      `کارشناس فروش ملک ${nb.name} 0912`,
+      `آژانس املاک ${nb.name} شماره تماس 0912`,
+      `بهترین املاک ${nb.name} 0912`,
     ];
 
     const discoveredUrls = new Set();
 
-    // 1. Search DuckDuckGo HTML / Bing HTML (public, no CAPTCHA) for snippets + target directory URLs
+    // 1. Search DuckDuckGo / Bing (automatically routed via VLESS/Trojan proxy if blocked on Iran VPS)
     for (const q of queries) {
       if (this.stopRequested) break;
 
@@ -578,11 +707,10 @@ class LeadDiscoveryEngine {
       ];
 
       for (const sUrl of searchEndpoints) {
-        const sRes = await fetchTextSafe(sUrl, {}, 10000);
+        const sRes = await fetchSearchEngineHtml(sUrl, 10000);
         if (!sRes.ok || !sRes.text) continue;
         jobState.pagesScanned++;
 
-        // Extract leads directly from search snippets!
         const snippetLeads = heuristicExtractLeadsFromText(sRes.text, {
           source: 'web',
           defaultDistrict: districtLabel,
@@ -596,7 +724,6 @@ class LeadDiscoveryEngine {
           );
         }
 
-        // Collect public real-estate directory/blog links from search results
         const hrefMatches = sRes.text.match(/https?:\/\/[^"'\s<>]+/g) || [];
         for (const rawHref of hrefMatches) {
           let cleanHref = rawHref;
@@ -617,17 +744,20 @@ class LeadDiscoveryEngine {
         if (snippetLeads.length > 0) break;
       }
 
-      await new Promise((r) => setTimeout(r, 600));
+      await new Promise((r) => setTimeout(r, 500));
     }
 
-    // Also include direct public directory pages for this district/neighborhood
+    // Direct Iranian real-estate directories accessible from Iran VPS without proxy
     discoveredUrls.add(`https://mrestate.ir/r/landing/district${districtId}`);
     discoveredUrls.add(
       `https://www.2nabsh.com/%D8%A7%D9%85%D9%84%D8%A7%DA%A9-%D8%AA%D9%87%D8%B1%D8%A7%D9%86/%D9%85%D8%B4%D8%A7%D9%88%D8%B1%DB%8C%D9%86-%D8%A7%D9%85%D9%84%D8%A7%DA%A9/${encodeURIComponent(nb.name)}`
     );
+    discoveredUrls.add(
+      `https://behtarino.com/s?query=${encodeURIComponent('مشاور املاک ' + nb.name)}`
+    );
 
-    // 2. Visit up to 8 discovered public directory pages and extract phones + names via Heuristic + AI
-    const targetUrls = Array.from(discoveredUrls).slice(0, 8);
+    // 2. Visit discovered directory pages (and follow internal agency profile links on 2nabsh/mrestate)
+    const targetUrls = Array.from(discoveredUrls).slice(0, 10);
     for (const targetUrl of targetUrls) {
       if (this.stopRequested) break;
       const res = await fetchTextSafe(targetUrl, {}, 10000);
@@ -648,7 +778,6 @@ class LeadDiscoveryEngine {
         );
       }
 
-      // If page contains Iranian mobiles and Gemini API key is configured, run AI structured extraction too
       if (heurLeads.length > 0 && (process.env.GEMINI_API_KEY || config.GEMINI_API_KEY)) {
         const aiLeads = await aiExtractLeadsIfConfigured(stripHtmlToReadableText(res.text), districtLabel);
         for (const aiLead of aiLeads) {
@@ -662,7 +791,7 @@ class LeadDiscoveryEngine {
         }
       }
 
-      await new Promise((r) => setTimeout(r, 500));
+      await new Promise((r) => setTimeout(r, 450));
     }
   }
 
@@ -920,6 +1049,7 @@ class LeadDiscoveryEngine {
 
     return {
       ok: true,
+      divarSession: divarSession.getState(),
       districtsCatalog: this.getDistrictCatalog(),
       latestJob: this.getJobSummary(this.activeJobId),
       stats: {

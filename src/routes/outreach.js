@@ -557,4 +557,47 @@ router.get('/discovery/export.csv', (_req, res) => {
   res.send('\uFEFF' + [header, ...csvLines].join('\n'));
 });
 
+// 14. Divar Authenticated Browser Session (login with user's phone + OTP to reveal contact numbers)
+router.post('/discovery/divar/start', async (_req, res) => {
+  const state = await divarSession.start();
+  res.json({ ok: true, divarSession: state });
+});
+
+router.post('/discovery/divar/screenshot', async (_req, res) => {
+  const state = await divarSession.refreshStatusAndScreenshot();
+  res.json({ ok: true, divarSession: state });
+});
+
+router.post('/discovery/divar/login-phone', async (req, res) => {
+  try {
+    const state = await divarSession.requestLoginOtp(req.body?.phone);
+    res.json({ ok: true, divarSession: state, message: 'کد تایید دیوار به شماره شما ارسال شد.' });
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+router.post('/discovery/divar/login-otp', async (req, res) => {
+  try {
+    const state = await divarSession.verifyLoginOtp(req.body?.code);
+    res.json({ ok: true, divarSession: state, message: 'کد تایید دیوار ثبت شد.' });
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+router.post('/discovery/divar/interact', async (req, res) => {
+  try {
+    const state = await divarSession.remoteInteract(req.body || {});
+    res.json({ ok: true, divarSession: state });
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+router.post('/discovery/divar/logout', async (_req, res) => {
+  const state = await divarSession.logout();
+  res.json({ ok: true, divarSession: state });
+});
+
 module.exports = router;

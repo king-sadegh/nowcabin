@@ -1,0 +1,458 @@
+const fs = require('fs');
+const path = require('path');
+const { chromium } = require('playwright-core');
+const config = require('../config');
+
+const DIVAR_PROFILE_DIR = path.join(config.DATA_DIR, 'divar_profile');
+const DIVAR_URL = 'https://divar.ir/s/tehran/buy-apartment';
+
+function detectChromiumExecutable() {
+  const candidates = [
+    process.env.CHROME_PATH,
+    '/usr/bin/chromium',
+    '/usr/bin/chromium-browser',
+    '/usr/bin/google-chrome',
+    '/usr/bin/google-chrome-stable',
+  ].filter(Boolean);
+
+  for (const p of candidates) {
+    if (fs.existsSync(p)) return p;
+  }
+  return undefined;
+}
+
+class DivarSessionClient {
+  constructor() {
+    this.context = null;
+    this.page = null;
+    this.status = 'disconnected'; // disconnected | launching | ready | otp_required | logged_in | challenge_detected | error
+    this.loggedPhone = '';
+    this.lastScreenshotDataUrl = '';
+    this.lastError = '';
+    this.busy = false;
+    this.contactsRevealedToday = 0;
+    this.revealDate = '';
+  }
+
+  _syncDailyCounter() {
+    const today = new Date().toISOString().slice(0, 10);
+    if (this.revealDate !== today) {
+      this.revealDate = today;
+      this.contactsRevealedToday = 0;
+    }
+  }
+
+  getState() {
+    this._syncDailyCounter();
+    return {
+      status: this.status,
+      loggedPhone: this.loggedPhone,
+      lastScreenshotDataUrl: this.lastScreenshotDataUrl,
+      lastError: this.lastError,
+      contactsRevealedToday: this.contactsRevealedToday,
+    };
+  }
+
+  async start() {
+    if (this.context && this.page && !this.page.isClosed()) {
+      await this.refreshStatusAndScreenshot();
+      return this.getState();
+    }
+
+    try {
+      this.status = 'launching';
+      this.lastError = '';
+      fs.mkdirSync(DIVAR_PROFILE_DIR, { recursive: true });
+
+      for (const lockName of ['SingletonLock', 'SingletonCookie', 'SingletonSocket']) {
+        const lockPath = path.join(DIVAR_PROFILE_DIR, lockName);
+        try {
+          if (fs.existsSync(lockPath)) fs.rmSync(lockPath, { force: true });
+        } catch {}
+      }
+
+      this.context = await chromium.launchPersistentContext(DIVAR_PROFILE_DIR, {
+        headless: true,
+        executablePath: detectChromiumExecutable(),
+        viewport: { width: 1280, height: 840 },
+        locale: 'fa-IR',
+        timezoneId: 'Asia/Tehran',
+        args: [
+          '--no-sandbox',
+          '--disable-setuid-sandbox',
+          '--disable-dev-shm-usage',
+          '--disable-gpu',
+        ],
+      });
+
+      this.context.on('close', () => {
+        this.context = null;
+        this.page = null;
+        this.status = 'disconnected';
+      });
+
+      const pages = this.context.pages();
+      this.page = pages.length > 0 ? pages[0] : await this.context.newPage();
+
+      await this.page.goto(DIVAR_URL, { waitUntil: 'domcontentloaded', timeout: 40000 });
+      await this.page.waitForTimeout(2500);
+      await this.refreshStatusAndScreenshot();
+    } catch (err) {
+      this.status = 'error';
+      this.lastError = err.message || 'خطا در راه‌اندازی مرورگر دیوار';
+    }
+
+    return this.getState();
+  }
+
+  async logout() {
+    if (this.context) {
+      try {
+        await this.context.close();
+      } catch {}
+      this.context = null;
+      this.page = null;
+    }
+    try {
+      if (fs.existsSync(DIVAR_PROFILE_DIR)) {
+        fs.rmSync(DIVAR_PROFILE_DIR, { recursive: true, force: true });
+      }
+    } catch {}
+    this.status = 'disconnected';
+    this.loggedPhone = '';
+    this.lastScreenshotDataUrl = '';
+    this.lastError = '';
+    return this.getState();
+  }
+
+  /**
+   * Checks whether the visible page currently displays a real CAPTCHA / human-verification gate.
+   * Never attempts to solve or bypass it — immediately reports challenge_detected.
+   */
+  async hasVisibleChallenge() {
+    if (!this.page || this.page.isClosed()) return false;
+    return await this.page.evaluate(() => {
+      const visibleText = (document.body?.innerText || '').trim();
+      if (/من ربات نیستم|لطفا تایید کنید که انسان هستید|کد امنیتی زیر را وارد|کپچا/i.test(visibleText)) {
+        return true;
+      }
+      const frames = Array.from(document.querySelectorAll('iframe'));
+      return frames.some((f) => {
+        const r = f.getBoundingClientRect();
+        if (r.width === 0 || r.height === 0) return false;
+        const src = (f.getAttribute('src') || '').toLowerCase();
+        return src.includes('recaptcha') || src.includes('hcaptcha') || src.includes('turnstile') || src.includes('arcaptcha');
+      });
+    });
+  }
+
+  async refreshStatusAndScreenshot() {
+    if (!this.page || this.page.isClosed()) {
+      this.status = 'disconnected';
+      return this.getState();
+    }
+
+    try {
+      if (await this.hasVisibleChallenge()) {
+        this.status = 'challenge_detected';
+        this.lastError = 'صفحه دیوار کپچا/تایید انسان نمایش داده است؛ عملیات خودکار متوقف شد.';
+      } else {
+        const stateInfo = await this.page.evaluate(() => {
+          const cookies = document.cookie || '';
+          const hasTokenCookie = /token=|did=|Authorization/i.test(cookies);
+          const bodyText = document.body?.innerText || '';
+          const hasOtpModal = /کد تأیید را وارد کنید|کد تایید را وارد کنید|کد ۶ رقمی ارسال شده/i.test(bodyText);
+          const hasLogoutOrProfile = /خروج از حساب|آگهی‌های من/i.test(bodyText);
+          // Check localStorage token used by Divar PWA
+          let hasStorageToken = false;
+          let storedPhone = '';
+          try {
+            for (let i = 0; i < localStorage.length; i++) {
+              const k = localStorage.key(i) || '';
+              const v = localStorage.getItem(k) || '';
+              if (/token|auth/i.test(k) && v.length > 15) hasStorageToken = true;
+              const m = v.match(/09\d{9}/);
+              if (m && !storedPhone) storedPhone = m[0];
+            }
+          } catch {}
+          return {
+            hasOtpModal,
+            isLogged: hasStorageToken || hasLogoutOrProfile || (hasTokenCookie && cookies.includes('token=')),
+            storedPhone,
+          };
+        });
+
+        if (stateInfo.hasOtpModal) {
+          this.status = 'otp_required';
+        } else if (stateInfo.isLogged) {
+          this.status = 'logged_in';
+          if (stateInfo.storedPhone) this.loggedPhone = stateInfo.storedPhone;
+        } else {
+          this.status = 'ready';
+        }
+      }
+
+      const buf = await this.page.screenshot({ type: 'jpeg', quality: 68 });
+      this.lastScreenshotDataUrl = `data:image/jpeg;base64,${buf.toString('base64')}`;
+    } catch (err) {
+      this.lastError = err.message;
+    }
+
+    return this.getState();
+  }
+
+  /**
+   * Opens Divar login modal ("دیوار من" -> "ورود") and submits the user's mobile number to trigger SMS OTP.
+   */
+  async requestLoginOtp(phone) {
+    const norm = config.normalizePhone(phone);
+    if (!config.isValidIranMobile(norm)) {
+      throw new Error('شماره موبایل معتبر وارد کنید (مثال: 09123456789).');
+    }
+    if (!this.page || this.page.isClosed()) {
+      await this.start();
+    }
+
+    this.busy = true;
+    try {
+      await this.page.goto(DIVAR_URL, { waitUntil: 'domcontentloaded', timeout: 30000 });
+      await this.page.waitForTimeout(2000);
+
+      if (await this.hasVisibleChallenge()) {
+        await this.refreshStatusAndScreenshot();
+        throw new Error('دیوار کپچا نمایش داده است؛ لطفاً وضعیت تصویر را بررسی کنید.');
+      }
+
+      // Click "دیوار من" or "ورود"
+      const myDivarBtn = this.page.getByText('دیوار من', { exact: false }).first();
+      if ((await myDivarBtn.count()) > 0 && (await myDivarBtn.isVisible().catch(() => false))) {
+        await myDivarBtn.click().catch(() => {});
+        await this.page.waitForTimeout(900);
+      }
+
+      const loginBtn = this.page.getByText('ورود', { exact: false }).first();
+      if ((await loginBtn.count()) > 0 && (await loginBtn.isVisible().catch(() => false))) {
+        await loginBtn.click().catch(() => {});
+        await this.page.waitForTimeout(1000);
+      }
+
+      // Find mobile input in Divar login modal
+      const phoneInput = this.page
+        .locator('input[type="tel"], input[name*="mobile" i], input[placeholder*="موبایل"], input[placeholder*="شماره"]')
+        .first();
+
+      await phoneInput.waitFor({ state: 'visible', timeout: 8000 });
+      await phoneInput.click();
+      await this.page.keyboard.press('Control+A').catch(() => {});
+      await this.page.keyboard.press('Backspace').catch(() => {});
+      await phoneInput.type(norm, { delay: 45 });
+      await this.page.waitForTimeout(500);
+
+      // Submit phone if Divar doesn't auto-submit on 11 digits
+      await this.page.evaluate(() => {
+        const btns = Array.from(document.querySelectorAll('button[type="submit"], button'));
+        const confirmBtn = btns.find((b) => /تأیید|تایید|ادامه|ارسال کد|ورود/i.test((b.innerText || '').trim()));
+        if (confirmBtn) confirmBtn.click();
+      });
+      await this.page.keyboard.press('Enter').catch(() => {});
+
+      this.loggedPhone = norm;
+      await this.page.waitForTimeout(2800);
+      await this.refreshStatusAndScreenshot();
+      return this.getState();
+    } finally {
+      this.busy = false;
+    }
+  }
+
+  /**
+   * Enters the 6-digit SMS OTP code sent by Divar to complete login.
+   */
+  async verifyLoginOtp(code) {
+    if (!this.page || this.page.isClosed()) {
+      throw new Error('مرورگر دیوار باز نیست.');
+    }
+    const cleanCode = String(code || '').replace(/\D/g, '').trim();
+    if (cleanCode.length < 4) {
+      throw new Error('کد تایید معتبر وارد کنید.');
+    }
+
+    this.busy = true;
+    try {
+      const otpInput = this.page
+        .locator('input[autocomplete="one-time-code"], input[type="tel"], input[type="number"], input[type="text"]')
+        .last();
+
+      if ((await otpInput.count()) > 0 && (await otpInput.isVisible().catch(() => false))) {
+        await otpInput.click();
+        await otpInput.fill('');
+        await otpInput.type(cleanCode, { delay: 60 });
+      } else {
+        await this.page.keyboard.type(cleanCode, { delay: 60 });
+      }
+
+      await this.page.waitForTimeout(500);
+      await this.page.evaluate(() => {
+        const btns = Array.from(document.querySelectorAll('button[type="submit"], button'));
+        const confirmBtn = btns.find((b) => /ورود|تأیید|تایید|ثبت/i.test((b.innerText || '').trim()));
+        if (confirmBtn) confirmBtn.click();
+      });
+      await this.page.keyboard.press('Enter').catch(() => {});
+
+      await this.page.waitForTimeout(3000);
+      await this.refreshStatusAndScreenshot();
+      return this.getState();
+    } finally {
+      this.busy = false;
+    }
+  }
+
+  async remoteInteract({ action, x, y }) {
+    if (!this.page || this.page.isClosed()) {
+      await this.start();
+    }
+    this.busy = true;
+    try {
+      if (action === 'click' && typeof x === 'number' && typeof y === 'number') {
+        await this.page.mouse.click(x, y);
+      }
+      await this.page.waitForTimeout(1500);
+      await this.refreshStatusAndScreenshot();
+      return this.getState();
+    } finally {
+      this.busy = false;
+    }
+  }
+
+  /**
+   * Opens a Divar neighborhood page in real Chromium, scrolls to load rendered cards,
+   * and returns the rendered HTML + post links.
+   */
+  async fetchNeighborhoodPostLinks(divarSlug) {
+    if (!this.page || this.page.isClosed()) {
+      await this.start();
+    }
+    while (this.busy) {
+      await new Promise((r) => setTimeout(r, 400));
+    }
+
+    this.busy = true;
+    try {
+      const url = `https://divar.ir/s/tehran/buy-apartment/${divarSlug}`;
+      await this.page.goto(url, { waitUntil: 'domcontentloaded', timeout: 30000 });
+      await this.page.waitForTimeout(2200);
+
+      if (await this.hasVisibleChallenge()) {
+        await this.refreshStatusAndScreenshot();
+        return { challenge: true, cards: [] };
+      }
+
+      // Scroll slightly to load lazy cards
+      await this.page.mouse.wheel(0, 900).catch(() => {});
+      await this.page.waitForTimeout(1000);
+
+      const cards = await this.page.evaluate(() => {
+        const anchors = Array.from(document.querySelectorAll('a[href*="/v/"]'));
+        const items = [];
+        const seen = new Set();
+        for (const a of anchors) {
+          const href = (a.getAttribute('href') || '').split('?')[0];
+          if (!href || seen.has(href)) continue;
+          seen.add(href);
+          const cardText = (a.innerText || '').trim();
+          items.push({ href, cardText });
+        }
+        return items;
+      });
+
+      return { challenge: false, cards };
+    } finally {
+      this.busy = false;
+    }
+  }
+
+  /**
+   * Opens a single Divar post in Chromium, extracts Agent Name + Agency Name + Description,
+   * and if logged in (and within safe daily reveal cap & no CAPTCHA), clicks "اطلاعات تماس" to read the phone number.
+   */
+  async inspectPostAndMaybeRevealPhone(relHref, { revealContact = true, dailyRevealLimit = 35 } = {}) {
+    if (!this.page || this.page.isClosed()) {
+      await this.start();
+    }
+    this._syncDailyCounter();
+
+    while (this.busy) {
+      await new Promise((r) => setTimeout(r, 400));
+    }
+
+    this.busy = true;
+    try {
+      const fullUrl = relHref.startsWith('http') ? relHref : `https://divar.ir${relHref}`;
+      await this.page.goto(fullUrl, { waitUntil: 'domcontentloaded', timeout: 28000 });
+      await this.page.waitForTimeout(1800);
+
+      if (await this.hasVisibleChallenge()) {
+        await this.refreshStatusAndScreenshot();
+        return { challenge: true };
+      }
+
+      let revealedPhone = '';
+      if (
+        revealContact &&
+        this.status === 'logged_in' &&
+        this.contactsRevealedToday < dailyRevealLimit
+      ) {
+        const contactBtn = this.page.getByText('اطلاعات تماس', { exact: true }).first();
+        if ((await contactBtn.count()) > 0 && (await contactBtn.isVisible().catch(() => false))) {
+          await contactBtn.click().catch(() => {});
+          await this.page.waitForTimeout(1600);
+
+          // Respect any rate-limit or CAPTCHA gate immediately without bypassing
+          if (await this.hasVisibleChallenge()) {
+            await this.refreshStatusAndScreenshot();
+            return { challenge: true };
+          }
+
+          // Extract tel: link or visible 09... number revealed on page
+          revealedPhone = await this.page.evaluate(() => {
+            const telLink = document.querySelector('a[href^="tel:"]');
+            if (telLink) {
+              return (telLink.getAttribute('href') || '').replace(/^tel:/i, '').trim();
+            }
+            const copyTexts = Array.from(document.querySelectorAll('a, p, span, div'))
+              .map((el) => (el.innerText || '').trim())
+              .filter((t) => t.length >= 10 && t.length <= 20 && /^(?:\+98|09|۰۹)[0-9۰-۹\s\-]{8,14}$/.test(t));
+            return copyTexts[0] || '';
+          });
+
+          if (revealedPhone) {
+            this.contactsRevealedToday++;
+          }
+        }
+      }
+
+      const pageData = await this.page.evaluate(() => {
+        return {
+          title: (document.querySelector('h1')?.innerText || document.title || '').trim(),
+          bodyText: (document.body?.innerText || '').slice(0, 8000),
+        };
+      });
+
+      return {
+        challenge: false,
+        url: fullUrl,
+        title: pageData.title,
+        bodyText: pageData.bodyText,
+        revealedPhone,
+      };
+    } finally {
+      this.busy = false;
+    }
+  }
+}
+
+const divarSession = new DivarSessionClient();
+
+module.exports = {
+  divarSession,
+};
