@@ -279,6 +279,20 @@ db.exec(`
   );
 `);
 
+(() => {
+  const ocCols = db.prepare('PRAGMA table_info(outreach_contacts)').all().map((c) => c.name);
+  if (!ocCols.includes('wa_account_id')) {
+    db.exec("ALTER TABLE outreach_contacts ADD COLUMN wa_account_id TEXT NOT NULL DEFAULT '';");
+  }
+  if (!ocCols.includes('bale_account_id')) {
+    db.exec("ALTER TABLE outreach_contacts ADD COLUMN bale_account_id TEXT NOT NULL DEFAULT '';");
+  }
+  const omCols = db.prepare('PRAGMA table_info(outreach_messages)').all().map((c) => c.name);
+  if (!omCols.includes('account_id')) {
+    db.exec("ALTER TABLE outreach_messages ADD COLUMN account_id TEXT NOT NULL DEFAULT '';");
+  }
+})();
+
 function getSetting(key, fallback) {
   const row = db.prepare('SELECT value FROM settings WHERE key = ?').get(key);
   return row ? row.value : fallback;
@@ -314,7 +328,10 @@ function seedDefaults() {
     outreach_work_hour_end: '21',
     outreach_wa_proxy_url:
       'vless://307dac3f-2a85-4217-b109-cd79674c5f83@hu-node4a.aattaashserver.xyz:443?alpn=h2%2Chttp%2F1.1&encryption=mlkem768x25519plus.native.0rtt._nlfSFJEyY8tcgc295OROa03MtOUaS7bfU1tHecflkk&fp=chrome&security=tls&sni=hu-node4a.aattaashserver.xyz&type=tcp#TLS-MSKarami3',
+    outreach_wa_proxy_url_2: '',
     outreach_bale_proxy_url: '',
+    outreach_bale_proxy_url_2: '',
+    outreach_split_mode: 'alternating',
     outreach_admin_alert_phone: config.ADMIN_PHONE || '09225603574',
     outreach_admin_alert_channel: 'both',
     outreach_templates_json: JSON.stringify(defaultTemplates),

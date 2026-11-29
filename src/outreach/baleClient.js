@@ -5,7 +5,7 @@ const { chromium } = require('playwright-core');
 const config = require('../config');
 const { getSetting } = require('../db');
 
-const BALE_PROFILE_DIR = path.join(config.DATA_DIR, 'bale_profile');
+const DEFAULT_BALE_PROFILE_DIR = path.join(config.DATA_DIR, 'bale_profile');
 const BALE_URL = 'https://web.bale.ai';
 
 function detectChromiumExecutable() {
@@ -24,26 +24,44 @@ function detectChromiumExecutable() {
 }
 
 class BaleWebClient extends EventEmitter {
-  constructor() {
+  constructor({
+    accountId = 'bale_1',
+    label = 'خط بله ۱',
+    profileDir = DEFAULT_BALE_PROFILE_DIR,
+    proxySettingKey = 'outreach_bale_proxy_url',
+  } = {}) {
     super();
+    this.accountId = accountId;
+    this.label = label;
+    this.profileDir = profileDir;
+    this.proxySettingKey = proxySettingKey;
     this.context = null;
     this.page = null;
     this.status = 'disconnected'; // disconnected | launching | login_required | otp_required | connected | error
     this.lastScreenshotDataUrl = '';
     this.lastError = '';
     this.currentUrl = '';
+    this.connectedPhone = '';
     this.pollTimer = null;
     this.busy = false;
     this.lastObservedTexts = new Map(); // phone -> last seen inbound text
   }
 
+  hasSavedProfile() {
+    return fs.existsSync(this.profileDir);
+  }
+
   getState() {
     return {
+      accountId: this.accountId,
+      label: this.label,
       status: this.status,
+      connectedPhone: this.connectedPhone,
       lastScreenshotDataUrl: this.lastScreenshotDataUrl,
       lastError: this.lastError,
       currentUrl: this.currentUrl,
-      proxyUrl: getSetting('outreach_bale_proxy_url', ''),
+      hasSavedProfile: this.hasSavedProfile(),
+      proxyUrl: getSetting(this.proxySettingKey, ''),
     };
   }
 
@@ -56,18 +74,18 @@ class BaleWebClient extends EventEmitter {
     try {
       this.status = 'launching';
       this.lastError = '';
-      fs.mkdirSync(BALE_PROFILE_DIR, { recursive: true });
+      fs.mkdirSync(this.profileDir, { recursive: true });
 
       // Remove stale SingletonLock if container restarted uncleanly
       for (const lockName of ['SingletonLock', 'SingletonCookie', 'SingletonSocket']) {
-        const lockPath = path.join(BALE_PROFILE_DIR, lockName);
+        const lockPath = path.join(this.profileDir, lockName);
         try {
           if (fs.existsSync(lockPath)) fs.rmSync(lockPath, { force: true });
         } catch {}
       }
 
       const executablePath = detectChromiumExecutable();
-      const proxyUrl = String(getSetting('outreach_bale_proxy_url', '') || '').trim();
+      const proxyUrl = String(getSetting(this.proxySettingKey, '') || '').trim();
 
       const launchOpts = {
         headless: true,
@@ -88,7 +106,7 @@ class BaleWebClient extends EventEmitter {
         launchOpts.proxy = { server: proxyUrl };
       }
 
-      this.context = await chromium.launchPersistentContext(BALE_PROFILE_DIR, launchOpts);
+      this.context = await chromium.launchPersistentContext(this.profileDir, launchOpts);
       this.context.on('close', () => {
         this.context = null;
         this.page = null;
@@ -108,7 +126,7 @@ class BaleWebClient extends EventEmitter {
     } catch (err) {
       this.status = 'error';
       this.lastError = err.message || 'خطا در اجرای مرورگر بله وب';
-      console.error('[BaleWeb] Start error:', err);
+      console.error(`[BaleWeb:${this.accountId}] Start error:`, err);
     }
 
     return this.getState();
@@ -133,10 +151,11 @@ class BaleWebClient extends EventEmitter {
   async logout() {
     await this.stop();
     try {
-      if (fs.existsSync(BALE_PROFILE_DIR)) {
-        fs.rmSync(BALE_PROFILE_DIR, { recursive: true, force: true });
+      if (fs.existsSync(this.profileDir)) {
+        fs.rmSync(this.profileDir, { recursive: true, force: true });
       }
     } catch {}
+    this.connectedPhone = '';
     this.lastScreenshotDataUrl = '';
     this.lastError = '';
     return this.getState();
@@ -367,6 +386,7 @@ class BaleWebClient extends EventEmitter {
     }
     // National format without leading 0 (e.g., 9365603574)
     const nationalNoZero = norm.slice(1);
+    this.connectedPhone = norm;
 
     this.busy = true;
     try {
@@ -1002,6 +1022,7 @@ class BaleWebClient extends EventEmitter {
         this.lastObservedTexts.set(phone, cleanMsg);
         this.emit('inbound_message', {
           channel: 'bale',
+          accountId: this.accountId,
           phone,
           text: cleanMsg,
           pushName: matchedContact.full_name || activeChatInfo.headerText.split('|')[0].trim(),

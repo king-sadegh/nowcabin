@@ -171,10 +171,14 @@ router.delete('/contacts/:id', (req, res) => {
 router.post('/contacts/reset-failed', (req, res) => {
   const channel = req.body?.channel;
   if (channel === 'whatsapp' || channel === 'both') {
-    db.prepare(`UPDATE outreach_contacts SET wa_status = 'queued', wa_error = '' WHERE wa_status IN ('failed', 'skipped')`).run();
+    db.prepare(
+      `UPDATE outreach_contacts SET wa_status = 'queued', wa_error = '' WHERE wa_status = 'failed' OR (wa_status = 'skipped' AND bale_sent_at IS NULL)`
+    ).run();
   }
   if (channel === 'bale' || channel === 'both') {
-    db.prepare(`UPDATE outreach_contacts SET bale_status = 'queued', bale_error = '' WHERE bale_status IN ('failed', 'skipped')`).run();
+    db.prepare(
+      `UPDATE outreach_contacts SET bale_status = 'queued', bale_error = '' WHERE bale_status = 'failed' OR (bale_status = 'skipped' AND wa_sent_at IS NULL)`
+    ).run();
   }
   res.json({ ok: true, message: 'مخاطبین ناموفق مجدداً در صف ارسال قرار گرفتند.' });
 });
@@ -303,44 +307,56 @@ router.patch('/settings', (req, res) => {
   });
 });
 
-// 10. WhatsApp Connection Controls
+// 10. WhatsApp Connection Controls (Multi-account: wa_1, wa_2)
 router.post('/whatsapp/connect', async (req, res) => {
   try {
+    const accountId = String(req.body?.accountId || 'wa_1').trim();
+    const waClient = outreachManager.getAccountClient('whatsapp', accountId);
     if (req.body?.proxyUrl !== undefined) {
-      const prevProxy = outreachManager.getOutreachSettings().waProxyUrl;
       const nextProxy = String(req.body.proxyUrl).trim();
-      outreachManager.updateOutreachSettings({ waProxyUrl: nextProxy });
-      if (prevProxy !== nextProxy && outreachManager.wa.status !== 'disconnected') {
-        await outreachManager.wa.stop();
+      const prevProxy = waClient.getState().proxyUrl;
+      const patchKey = waClient.accountId === 'wa_2' ? 'waProxyUrl2' : 'waProxyUrl';
+      outreachManager.updateOutreachSettings({ [patchKey]: nextProxy });
+      if (prevProxy !== nextProxy && waClient.status !== 'disconnected') {
+        await waClient.stop();
       }
     }
-    const state = await outreachManager.wa.start({ forceNewQr: Boolean(req.body?.forceNewQr) });
+    const state = await waClient.start({ forceNewQr: Boolean(req.body?.forceNewQr) });
     res.json({ ok: true, whatsapp: state });
   } catch (err) {
     res.status(400).json({ error: err.message || 'خطا در اتصال واتس‌اپ' });
   }
 });
 
-router.post('/whatsapp/disconnect', async (_req, res) => {
-  const state = await outreachManager.wa.stop();
+router.post('/whatsapp/disconnect', async (req, res) => {
+  const accountId = String(req.body?.accountId || 'wa_1').trim();
+  const waClient = outreachManager.getAccountClient('whatsapp', accountId);
+  const state = await waClient.stop();
   res.json({ ok: true, whatsapp: state });
 });
 
-router.post('/whatsapp/logout', async (_req, res) => {
-  const state = await outreachManager.wa.logout();
+router.post('/whatsapp/logout', async (req, res) => {
+  const accountId = String(req.body?.accountId || 'wa_1').trim();
+  const waClient = outreachManager.getAccountClient('whatsapp', accountId);
+  const state = await waClient.logout();
   res.json({ ok: true, whatsapp: state });
 });
 
 router.post('/proxy/apply', async (req, res) => {
   try {
+    const accountId = String(req.body?.accountId || 'wa_1').trim();
+    const waClient = outreachManager.getAccountClient('whatsapp', accountId);
     const proxyUrl = String(req.body?.proxyUrl || '').trim();
-    outreachManager.updateOutreachSettings({ waProxyUrl: proxyUrl });
-    const testResult = await vlessTunnel.testProxy(proxyUrl);
+    const patchKey = waClient.accountId === 'wa_2' ? 'waProxyUrl2' : 'waProxyUrl';
+    outreachManager.updateOutreachSettings({ [patchKey]: proxyUrl });
 
-    if (outreachManager.wa.status !== 'disconnected') {
-      await outreachManager.wa.stop();
+    const effectiveTestUrl = proxyUrl || outreachManager.getOutreachSettings().waProxyUrl;
+    const testResult = await vlessTunnel.testProxy(effectiveTestUrl);
+
+    if (waClient.status !== 'disconnected') {
+      await waClient.stop();
     }
-    const waState = await outreachManager.wa.start({ forceNewQr: false });
+    const waState = await waClient.start({ forceNewQr: false });
 
     res.json({
       ok: true,
@@ -357,10 +373,12 @@ router.post('/proxy/apply', async (req, res) => {
 
 router.post('/proxy/test', async (req, res) => {
   try {
+    const accountId = String(req.body?.accountId || 'wa_1').trim();
+    const waClient = outreachManager.getAccountClient('whatsapp', accountId);
     const proxyUrl =
-      req.body?.proxyUrl !== undefined
+      req.body?.proxyUrl !== undefined && String(req.body.proxyUrl).trim()
         ? String(req.body.proxyUrl).trim()
-        : outreachManager.getOutreachSettings().waProxyUrl;
+        : waClient.getState().effectiveProxyUrl || outreachManager.getOutreachSettings().waProxyUrl;
     const testResult = await vlessTunnel.testProxy(proxyUrl);
     res.json({ ok: true, testResult, vlessTunnel: vlessTunnel.getState() });
   } catch (err) {
@@ -368,32 +386,41 @@ router.post('/proxy/test', async (req, res) => {
   }
 });
 
-// 11. Bale Web Connection Controls
+// 11. Bale Web Connection Controls (Multi-account: bale_1, bale_2)
 router.post('/bale/start', async (req, res) => {
+  const accountId = String(req.body?.accountId || 'bale_1').trim();
+  const baleClient = outreachManager.getAccountClient('bale', accountId);
   if (req.body?.proxyUrl !== undefined) {
-    outreachManager.updateOutreachSettings({ baleProxyUrl: String(req.body.proxyUrl).trim() });
+    const patchKey = baleClient.accountId === 'bale_2' ? 'baleProxyUrl2' : 'baleProxyUrl';
+    outreachManager.updateOutreachSettings({ [patchKey]: String(req.body.proxyUrl).trim() });
   }
-  const state = await outreachManager.bale.start();
+  const state = await baleClient.start();
   res.json({ ok: true, bale: state });
 });
 
-router.post('/bale/screenshot', async (_req, res) => {
-  const state = await outreachManager.bale.refreshStatusAndScreenshot();
+router.post('/bale/screenshot', async (req, res) => {
+  const accountId = String(req.body?.accountId || 'bale_1').trim();
+  const baleClient = outreachManager.getAccountClient('bale', accountId);
+  const state = await baleClient.refreshStatusAndScreenshot();
   res.json({ ok: true, bale: state });
 });
 
 router.post('/bale/login-phone', async (req, res) => {
   try {
-    const state = await outreachManager.bale.submitPhoneNumber(req.body?.phone);
+    const accountId = String(req.body?.accountId || 'bale_1').trim();
+    const baleClient = outreachManager.getAccountClient('bale', accountId);
+    const state = await baleClient.submitPhoneNumber(req.body?.phone);
     res.json({ ok: true, bale: state });
   } catch (err) {
     res.status(400).json({ error: err.message });
   }
 });
 
-router.post('/bale/select-iran', async (_req, res) => {
+router.post('/bale/select-iran', async (req, res) => {
   try {
-    const state = await outreachManager.bale.selectIranCountry();
+    const accountId = String(req.body?.accountId || 'bale_1').trim();
+    const baleClient = outreachManager.getAccountClient('bale', accountId);
+    const state = await baleClient.selectIranCountry();
     res.json({ ok: true, bale: state });
   } catch (err) {
     res.status(400).json({ error: err.message });
@@ -402,7 +429,9 @@ router.post('/bale/select-iran', async (_req, res) => {
 
 router.post('/bale/login-otp', async (req, res) => {
   try {
-    const state = await outreachManager.bale.submitOtpCode(req.body?.code);
+    const accountId = String(req.body?.accountId || 'bale_1').trim();
+    const baleClient = outreachManager.getAccountClient('bale', accountId);
+    const state = await baleClient.submitOtpCode(req.body?.code);
     res.json({ ok: true, bale: state });
   } catch (err) {
     res.status(400).json({ error: err.message });
@@ -411,15 +440,19 @@ router.post('/bale/login-otp', async (req, res) => {
 
 router.post('/bale/interact', async (req, res) => {
   try {
-    const state = await outreachManager.bale.remoteInteract(req.body || {});
+    const accountId = String(req.body?.accountId || 'bale_1').trim();
+    const baleClient = outreachManager.getAccountClient('bale', accountId);
+    const state = await baleClient.remoteInteract(req.body || {});
     res.json({ ok: true, bale: state });
   } catch (err) {
     res.status(400).json({ error: err.message });
   }
 });
 
-router.post('/bale/logout', async (_req, res) => {
-  const state = await outreachManager.bale.logout();
+router.post('/bale/logout', async (req, res) => {
+  const accountId = String(req.body?.accountId || 'bale_1').trim();
+  const baleClient = outreachManager.getAccountClient('bale', accountId);
+  const state = await baleClient.logout();
   res.json({ ok: true, bale: state });
 });
 

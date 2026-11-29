@@ -25,26 +25,31 @@
       const overview = await apiFetch('/api/outreach/overview');
       const { connections, campaigns, stats, settings } = overview;
 
+      const waAccounts = connections.whatsappAccounts || [connections.whatsapp];
+      const baleAccounts = connections.baleAccounts || [connections.bale];
+      const waConnectedCount = waAccounts.filter((a) => a.status === 'connected').length;
+      const baleConnectedCount = baleAccounts.filter((a) => a.status === 'connected').length;
+
       const waConn = connections.whatsapp;
       const baleConn = connections.bale;
 
       const waBadgeColor =
-        waConn.status === 'connected'
+        waConnectedCount > 0
           ? 'background:#dcfce7; color:#166534;'
           : waConn.status === 'qr_ready'
           ? 'background:#fef9c3; color:#854d0e;'
           : 'background:#fee2e2; color:#991b1b;';
 
       const baleBadgeColor =
-        baleConn.status === 'connected'
+        baleConnectedCount > 0
           ? 'background:#dcfce7; color:#166534;'
           : baleConn.status === 'otp_required' || baleConn.status === 'login_required'
           ? 'background:#fef9c3; color:#854d0e;'
           : 'background:#fee2e2; color:#991b1b;';
 
       const waStatusText =
-        waConn.status === 'connected'
-          ? `متصل (${waConn.connectedPhone || 'خط واتس‌اپ'})`
+        waConnectedCount > 0
+          ? `${toPersianDigits(waConnectedCount)} از ${toPersianDigits(waAccounts.length)} خط متصل`
           : waConn.status === 'qr_ready'
           ? 'آماده اسکن QR Code'
           : waConn.status === 'connecting'
@@ -52,8 +57,8 @@
           : 'قطع';
 
       const baleStatusText =
-        baleConn.status === 'connected'
-          ? 'متصل به بله وب'
+        baleConnectedCount > 0
+          ? `${toPersianDigits(baleConnectedCount)} از ${toPersianDigits(baleAccounts.length)} خط متصل`
           : baleConn.status === 'otp_required'
           ? 'منتظر کد تایید بله'
           : baleConn.status === 'login_required'
@@ -62,12 +67,14 @@
           ? 'در حال باز کردن مرورگر...'
           : 'قطع';
 
+      const isAlternating = settings.splitMode !== 'both_independent';
+
       container.innerHTML = `
-        <!-- Top Status Bar for Dual Independent Campaigns -->
+        <!-- Top Status Bar for Dual Campaigns & Multi-Account -->
         <div class="kpi-grid" style="margin-bottom: 18px;">
           <div class="kpi-card" style="border-right: 4px solid #16a34a;">
             <div style="display:flex; justify-content:space-between; align-items:center;">
-              <small>کمپین مستقل واتس‌اپ</small>
+              <small>کمپین واتس‌اپ (${toPersianDigits(waAccounts.length)} خط)</small>
               <span class="tag" style="${waBadgeColor} font-size:0.74rem;">${escapeHtml(waStatusText)}</span>
             </div>
             <strong style="font-size:1.1rem; margin-top:6px;">
@@ -85,7 +92,7 @@
 
           <div class="kpi-card" style="border-right: 4px solid #0284c7;">
             <div style="display:flex; justify-content:space-between; align-items:center;">
-              <small>کمپین مستقل پیام‌رسان بله</small>
+              <small>کمپین پیام‌رسان بله (${toPersianDigits(baleAccounts.length)} خط)</small>
               <span class="tag" style="${baleBadgeColor} font-size:0.74rem;">${escapeHtml(baleStatusText)}</span>
             </div>
             <strong style="font-size:1.1rem; margin-top:6px;">
@@ -116,7 +123,7 @@
             <small>کل بانک شماره مشاورین املاک</small>
             <strong style="font-size:1.35rem;">${toPersianDigits(stats.totalContacts)} شماره</strong>
             <div style="font-size:0.78rem; color:var(--text-secondary); margin-top:4px;">
-              همکاران ثبت‌شده: ${toPersianDigits(Math.max(stats.whatsapp.registered, stats.bale.registered))} | پاسخ خودکار: ${settings.autoReplyEnabled ? 'فعال ✅' : 'غیرفعال'}
+              توزیع: <strong>${isAlternating ? 'یکی در میان (بله ↔ واتس‌اپ) ✅' : 'مستقل'}</strong> | پاسخ خودکار: ${settings.autoReplyEnabled ? 'فعال ✅' : 'غیرفعال'}
             </div>
           </div>
         </div>
@@ -625,204 +632,189 @@
     }
   }
 
-  // ---------------- 2. CONNECTIONS SUB-TAB (WHATSAPP QR + BALE WEB LIVE BROWSER) ----------------
+  // ---------------- 2. CONNECTIONS SUB-TAB (MULTI-ACCOUNT WHATSAPP QR + BALE WEB) ----------------
   function renderConnectionsSubTab(subContainer, rootContainer, overview) {
     const { escapeHtml, toPersianDigits, showToast, apiFetch } = window.NoKabin;
-    const wa = overview.connections.whatsapp;
-    const bale = overview.connections.bale;
+    const waAccounts = overview.connections.whatsappAccounts || [overview.connections.whatsapp];
+    const baleAccounts = overview.connections.baleAccounts || [overview.connections.bale];
 
-    subContainer.innerHTML = `
-      <div class="form-section-grid">
-        <!-- WhatsApp Unofficial Line Card -->
-        <div class="card">
-          <h2 style="font-size:1.15rem; font-weight:900; margin-bottom:8px;">
-            ۱. اتصال خط جداگانه واتس‌اپ (روش غیررسمی Baileys با QR Code)
-          </h2>
-          <p style="font-size:0.84rem; color:var(--text-secondary); margin-bottom:14px;">
-            سیم‌کارت مجزای ارسال پیام را در گوشی باز کنید، از بخش <strong>Linked Devices (دستگاه‌های متصل)</strong> کد زیر را اسکن نمایید. اگر خودتان از گوشی در چتی پیام بنویسید، ربات برای آن شخص خودکار متوقف می‌شود.
+    function buildWaCardHtml(wa, idx) {
+      const aid = escapeHtml(wa.accountId || `wa_${idx + 1}`);
+      const isSecondary = wa.accountId === 'wa_2';
+      return `
+        <div class="card" data-wa-card="${aid}" style="border-top: 3px solid #16a34a;">
+          <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; margin-bottom:8px;">
+            <h2 style="font-size:1.1rem; font-weight:900;">
+              📱 ${escapeHtml(wa.label || `خط واتس‌اپ ${toPersianDigits(idx + 1)}`)}
+            </h2>
+            <span class="tag" style="font-size:0.75rem; ${
+              wa.status === 'connected'
+                ? 'background:#dcfce7; color:#166534;'
+                : wa.status === 'qr_ready'
+                ? 'background:#fef9c3; color:#854d0e;'
+                : 'background:#fee2e2; color:#991b1b;'
+            }">
+              ${wa.status === 'connected' ? `متصل (${escapeHtml(wa.connectedPhone || '-')})` : escapeHtml(wa.status)}
+            </span>
+          </div>
+          <p style="font-size:0.82rem; color:var(--text-secondary); margin-bottom:12px;">
+            ${
+              isSecondary
+                ? 'شماره دوم واتس‌اپ برای دو برابر کردن سرعت ارسال. کافیست با گوشی دوم QR Code را اسکن کنید (در صورت خالی بودن پروکسی، از پروکسی خط ۱ استفاده می‌شود).'
+                : 'شماره اصلی واتس‌اپ. از بخش <strong>Linked Devices (دستگاه‌های متصل)</strong> در واتس‌اپ گوشی کد QR را اسکن کنید.'
+            }
           </p>
 
-          <div style="padding:12px; border:1px solid var(--border-medium); border-radius:10px; background:#fff; margin-bottom:14px;">
-            <div class="field" style="margin-bottom:10px;">
-              <label>🛡 تنظیم پروکسی فعال واتس‌اپ (پشتیبانی از <code>vless://</code>، <code>trojan://</code>، <code>socks5://</code> و <code>http://</code>)</label>
-              <textarea id="waProxyInput" rows="2" class="ltr" placeholder="vless://... یا trojan://... یا socks5://127.0.0.1:10808" style="width:100%; padding:8px; border:1px solid var(--border-medium); border-radius:8px; font-size:0.8rem;">${escapeHtml(wa.proxyUrl || '')}</textarea>
+          <div style="padding:10px; border:1px solid var(--border-medium); border-radius:10px; background:#fff; margin-bottom:12px;">
+            <div class="field" style="margin-bottom:8px;">
+              <label>🛡 پروکسی ${isSecondary ? 'اختصاصی خط ۲ (اختیاری)' : 'فعال واتس‌اپ'} (<code>vless://</code>، <code>trojan://</code>، <code>socks5://</code>)</label>
+              <textarea class="ltr wa-proxy-input" data-account-id="${aid}" rows="2" placeholder="${
+                isSecondary ? 'خالی بگذارید تا از پروکسی خط ۱ استفاده شود، یا لینک جدید وارد کنید...' : 'vless://... یا trojan://...'
+              }" style="width:100%; padding:8px; border:1px solid var(--border-medium); border-radius:8px; font-size:0.78rem;">${escapeHtml(wa.proxyUrl || '')}</textarea>
             </div>
-            <div style="display:flex; flex-wrap:wrap; gap:8px; align-items:center;">
-              <button type="button" class="btn btn-primary btn-sm" id="applyProxyBtn">✅ اعمال پروکسی و اتصال</button>
-              <button type="button" class="btn btn-outline btn-sm" id="testProxyBtn">🔍 تست پروکسی (آی‌پی، کشور و واتس‌اپ)</button>
+            <div style="display:flex; flex-wrap:wrap; gap:6px; align-items:center;">
+              <button type="button" class="btn btn-primary btn-sm wa-apply-proxy-btn" data-account-id="${aid}">✅ اعمال پروکسی و اتصال</button>
+              <button type="button" class="btn btn-outline btn-sm wa-test-proxy-btn" data-account-id="${aid}">🔍 تست پروکسی</button>
             </div>
-            <div id="proxyTestResultBox" style="margin-top:10px; font-size:0.82rem;"></div>
+            <div class="wa-proxy-test-result" data-account-id="${aid}" style="margin-top:8px; font-size:0.8rem;"></div>
           </div>
 
-          <div style="display:flex; flex-wrap:wrap; gap:8px; margin-bottom:16px;">
-            <button type="button" class="btn btn-primary btn-sm" id="waStartConnectBtn">
-              📷 اتصال / دریافت QR Code واتس‌اپ
+          <div style="display:flex; flex-wrap:wrap; gap:6px; margin-bottom:12px;">
+            <button type="button" class="btn btn-primary btn-sm wa-connect-btn" data-account-id="${aid}">
+              📷 اتصال / دریافت QR Code
             </button>
-            <button type="button" class="btn btn-gold btn-sm" id="waCheckStatusBtn">
-              🔄 بررسی وضعیت اتصال
+            <button type="button" class="btn btn-gold btn-sm wa-check-btn" data-account-id="${aid}">
+              🔄 بررسی وضعیت
             </button>
-            <button type="button" class="btn btn-outline btn-sm" id="waRefreshQrBtn">تولید QR جدید</button>
-            <button type="button" class="btn btn-danger btn-sm" id="waLogoutBtn">خروج و پاک کردن نشست</button>
+            <button type="button" class="btn btn-outline btn-sm wa-refresh-qr-btn" data-account-id="${aid}">تولید QR جدید</button>
+            <button type="button" class="btn btn-danger btn-sm wa-logout-btn" data-account-id="${aid}">خروج و پاک کردن نشست</button>
           </div>
 
-          <div id="waStatusBox" style="padding:16px; border:1px solid var(--border-medium); border-radius:12px; background:var(--bg-canvas); text-align:center;">
+          <div class="wa-status-box" data-account-id="${aid}" style="padding:14px; border:1px solid var(--border-medium); border-radius:12px; background:var(--bg-canvas); text-align:center;">
           </div>
         </div>
+      `;
+    }
 
-        <!-- Bale Web Personal Account Browser Automation Card -->
-        <div class="card">
-          <h2 style="font-size:1.15rem; font-weight:900; margin-bottom:8px;">
-            ۲. اتصال به حساب شخصی در نسخه وب بله (web.bale.ai)
-          </h2>
-          <p style="font-size:0.84rem; color:var(--text-secondary); margin-bottom:14px;">
-            مرورگر Chromium روی سرور باز شده و نشست حساب بله شما را ذخیره می‌کند. ابتدا مرورگر را روشن کنید، سپس شماره بله و کد تایید ۵ رقمی را وارد نمایید.
+    function buildBaleCardHtml(bale, idx) {
+      const aid = escapeHtml(bale.accountId || `bale_${idx + 1}`);
+      const isSecondary = bale.accountId === 'bale_2';
+      return `
+        <div class="card" data-bale-card="${aid}" style="border-top: 3px solid #0284c7;">
+          <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; margin-bottom:8px;">
+            <h2 style="font-size:1.1rem; font-weight:900;">
+              💬 ${escapeHtml(bale.label || `خط بله ${toPersianDigits(idx + 1)}`)}
+            </h2>
+            <span class="tag" style="font-size:0.75rem; ${
+              bale.status === 'connected'
+                ? 'background:#dcfce7; color:#166534;'
+                : bale.status === 'otp_required' || bale.status === 'login_required'
+                ? 'background:#fef9c3; color:#854d0e;'
+                : 'background:#fee2e2; color:#991b1b;'
+            }">
+              ${bale.status === 'connected' ? `متصل${bale.connectedPhone ? ` (${escapeHtml(bale.connectedPhone)})` : ''}` : escapeHtml(bale.status)}
+            </span>
+          </div>
+          <p style="font-size:0.82rem; color:var(--text-secondary); margin-bottom:12px;">
+            ${
+              isSecondary
+                ? 'حساب دوم بله وب در یک مرورگر مستقل برای افزایش سرعت ارسال روزانه. مرورگر را روشن کنید و شماره دوم + کد تایید را وارد نمایید.'
+                : 'حساب اصلی بله وب (web.bale.ai). ابتدا مرورگر را روشن کنید، سپس شماره بله و کد تایید ۵ رقمی را وارد نمایید.'
+            }
           </p>
 
-          <div style="display:flex; flex-wrap:wrap; gap:8px; margin-bottom:14px;">
-            <button type="button" class="btn btn-primary btn-sm" id="baleStartBrowserBtn">🚀 روشن کردن / بروزرسانی مرورگر بله وب</button>
-            <button type="button" class="btn btn-outline btn-sm" id="baleSelectIranBtn">🇮🇷 انتخاب خودکار ایران (+98)</button>
-            <button type="button" class="btn btn-outline btn-sm" id="baleRefreshShotBtn">📸 تصویر لحظه‌ای صفحه بله</button>
-            <button type="button" class="btn btn-danger btn-sm" id="baleLogoutBtn">خروج از حساب بله</button>
+          <div style="display:flex; flex-wrap:wrap; gap:6px; margin-bottom:12px;">
+            <button type="button" class="btn btn-primary btn-sm bale-start-btn" data-account-id="${aid}">🚀 روشن کردن / بروزرسانی مرورگر</button>
+            <button type="button" class="btn btn-outline btn-sm bale-iran-btn" data-account-id="${aid}">🇮🇷 انتخاب ایران (+98)</button>
+            <button type="button" class="btn btn-outline btn-sm bale-shot-btn" data-account-id="${aid}">📸 تصویر لحظه‌ای</button>
+            <button type="button" class="btn btn-danger btn-sm bale-logout-btn" data-account-id="${aid}">خروج از حساب</button>
           </div>
 
-          <div style="display:grid; grid-template-columns: 1fr 1fr; gap:10px; margin-bottom:14px;">
-            <form id="balePhoneForm" style="display:flex; gap:6px;">
-              <input type="tel" id="baleLoginPhoneInput" class="ltr" value="09365603574" placeholder="شماره بله: 09365603574" style="flex:1; padding:8px; border:1px solid var(--border-medium); border-radius:8px;" />
+          <div style="display:grid; grid-template-columns: 1fr 1fr; gap:8px; margin-bottom:12px;">
+            <form class="bale-phone-form" data-account-id="${aid}" style="display:flex; gap:6px;">
+              <input type="tel" class="ltr bale-phone-input" data-account-id="${aid}" value="${escapeHtml(
+                bale.connectedPhone || (isSecondary ? '' : '09365603574')
+              )}" placeholder="شماره بله: 09..." style="flex:1; padding:8px; border:1px solid var(--border-medium); border-radius:8px; min-width:0;" />
               <button type="submit" class="btn btn-outline btn-sm">ارسال شماره</button>
             </form>
-            <form id="baleOtpForm" style="display:flex; gap:6px;">
-              <input type="text" id="baleLoginOtpInput" class="ltr" placeholder="کد تایید بله..." style="flex:1; padding:8px; border:1px solid var(--border-medium); border-radius:8px;" />
-              <button type="submit" class="btn btn-gold btn-sm">ثبت کد تایید</button>
+            <form class="bale-otp-form" data-account-id="${aid}" style="display:flex; gap:6px;">
+              <input type="text" class="ltr bale-otp-input" data-account-id="${aid}" placeholder="کد تایید بله..." style="flex:1; padding:8px; border:1px solid var(--border-medium); border-radius:8px; min-width:0;" />
+              <button type="submit" class="btn btn-gold btn-sm">ثبت کد</button>
             </form>
           </div>
 
-          <div style="padding:12px; border:1px solid var(--border-medium); border-radius:12px; background:var(--bg-canvas); text-align:center;">
-            <div style="margin-bottom:8px; font-size:0.85rem;">
-              وضعیت مرورگر بله: <strong>${escapeHtml(bale.status)}</strong>
-              ${bale.lastError ? `<div style="color:var(--accent-danger); font-size:0.8rem;">${escapeHtml(bale.lastError)}</div>` : ''}
+          <div style="padding:10px; border:1px solid var(--border-medium); border-radius:12px; background:var(--bg-canvas); text-align:center;">
+            <div style="margin-bottom:8px; font-size:0.82rem;">
+              وضعیت مرورگر: <strong>${escapeHtml(bale.status)}</strong> | ارسال امروز: <strong>${toPersianDigits(bale.sentToday || 0)}</strong> پیام
+              ${bale.lastError ? `<div style="color:var(--accent-danger); font-size:0.78rem;">${escapeHtml(bale.lastError)}</div>` : ''}
             </div>
             ${
               bale.lastScreenshotDataUrl
                 ? `<div>
-                    <img src="${bale.lastScreenshotDataUrl}" id="baleLiveScreenshotImg" alt="Bale Web Live Preview" style="width:100%; max-height:320px; object-fit:contain; border-radius:8px; border:1px solid var(--border-medium); cursor:crosshair;" title="برای کلیک در آن نقطه از صفحه بله، روی تصویر کلیک کنید" />
-                    <div style="font-size:0.75rem; color:var(--text-secondary); margin-top:6px;">نمای زنده مرورگر سرور (با کلیک روی هر بخش تصویر، کلیک به مرورگر بله ارسال می‌شود)</div>
+                    <img src="${bale.lastScreenshotDataUrl}" class="bale-live-img" data-account-id="${aid}" alt="Bale Web Live Preview" style="width:100%; max-height:280px; object-fit:contain; border-radius:8px; border:1px solid var(--border-medium); cursor:crosshair;" title="برای کلیک در آن نقطه از صفحه بله، روی تصویر کلیک کنید" />
+                    <div style="font-size:0.73rem; color:var(--text-secondary); margin-top:4px;">نمای زنده مرورگر (کلیک روی تصویر به بله ارسال می‌شود)</div>
                    </div>`
-                : `<div style="font-size:0.84rem; color:var(--text-muted); padding:24px;">روی «روشن کردن / بروزرسانی مرورگر بله وب» کلیک کنید تا صفحه web.bale.ai بارگذاری شود.</div>`
+                : `<div style="font-size:0.82rem; color:var(--text-muted); padding:20px;">روی «روشن کردن / بروزرسانی مرورگر» کلیک کنید تا web.bale.ai باز شود.</div>`
             }
           </div>
         </div>
+      `;
+    }
+
+    subContainer.innerHTML = `
+      <div class="info-banner olive" style="margin-bottom:14px; font-size:0.86rem;">
+        ⚡ <strong>حالت دو خطه فعال است:</strong> می‌توانید در هر پیام‌رسان <strong>۲ شماره مجزا</strong> متصل کنید تا ظرفیت و سرعت ارسال دو برابر شود. همچنین اگر حالت «تقسیم یکی در میان» در تنظیمات فعال باشد، هیچ شماره‌ای هم‌زمان در هر دو پیام‌رسان پیام نمی‌گیرد.
+      </div>
+      <div class="form-section-grid" style="margin-bottom:16px;">
+        ${waAccounts.map((wa, idx) => buildWaCardHtml(wa, idx)).join('')}
+      </div>
+      <div class="form-section-grid">
+        ${baleAccounts.map((bale, idx) => buildBaleCardHtml(bale, idx)).join('')}
       </div>
     `;
 
     function paintWaStatusBox(waState) {
-      const box = document.getElementById('waStatusBox');
+      const aid = waState.accountId || 'wa_1';
+      const box = subContainer.querySelector(`.wa-status-box[data-account-id="${aid}"]`);
       if (!box) return;
       box.innerHTML = `
-        <div style="margin-bottom:8px;">
-          وضعیت فعلی: <strong>${escapeHtml(waState.status)}</strong>
+        <div style="margin-bottom:8px; font-size:0.86rem;">
+          وضعیت: <strong>${escapeHtml(waState.status)}</strong>
           ${waState.connectedPhone ? ` — خط متصل: <strong class="ltr">${escapeHtml(waState.connectedPhone)}</strong>` : ''}
+          ${waState.sentToday !== undefined ? ` | ارسال امروز: <strong>${toPersianDigits(waState.sentToday)}</strong>` : ''}
         </div>
         ${
           waState.vlessTunnel && waState.vlessTunnel.status === 'running'
-            ? `<div class="tag olive" style="margin-bottom:8px; display:inline-block;">🛡 تونل VLESS فعال (${escapeHtml(waState.vlessTunnel.serverAddress)}:${escapeHtml(String(waState.vlessTunnel.serverPort || ''))})</div>`
+            ? `<div class="tag olive" style="margin-bottom:8px; display:inline-block; font-size:0.74rem;">🛡 تونل VLESS فعال (${escapeHtml(waState.vlessTunnel.serverAddress)}:${escapeHtml(String(waState.vlessTunnel.serverPort || ''))})</div>`
             : waState.vlessTunnel && waState.vlessTunnel.status === 'error'
-            ? `<div style="color:var(--accent-danger); font-size:0.8rem; margin-bottom:8px;">خطای تونل VLESS: ${escapeHtml(waState.vlessTunnel.lastError || '')}</div>`
+            ? `<div style="color:var(--accent-danger); font-size:0.78rem; margin-bottom:8px;">خطای تونل VLESS: ${escapeHtml(waState.vlessTunnel.lastError || '')}</div>`
             : ''
         }
         ${
           waState.lastError
-            ? `<div style="color:var(--accent-danger); font-size:0.82rem; margin-bottom:10px;">${escapeHtml(waState.lastError)}</div>`
+            ? `<div style="color:var(--accent-danger); font-size:0.8rem; margin-bottom:8px;">${escapeHtml(waState.lastError)}</div>`
             : ''
         }
         ${
           waState.qrDataUrl
             ? `<div>
-                <img src="${waState.qrDataUrl}" alt="WhatsApp QR Code" style="width:240px; height:240px; margin:0 auto; border-radius:10px; border:4px solid #fff;" />
-                <div style="font-size:0.8rem; color:var(--text-secondary); margin-top:8px;">کد را با واتس‌اپ گوشی اسکن کنید و سپس دکمه «بررسی وضعیت اتصال» را بزنید.</div>
+                <img src="${waState.qrDataUrl}" alt="WhatsApp QR Code" style="width:220px; height:220px; margin:0 auto; border-radius:10px; border:4px solid #fff;" />
+                <div style="font-size:0.78rem; color:var(--text-secondary); margin-top:6px;">کد را با واتس‌اپ گوشی اسکن کنید و سپس «بررسی وضعیت» را بزنید.</div>
                </div>`
             : waState.status === 'connected'
-            ? `<div class="info-banner olive">✅ واتس‌اپ متصل و آماده ارسال و دریافت پیام است.</div>`
-            : `<div style="font-size:0.84rem; color:var(--text-muted);">روی «اتصال / دریافت QR Code واتس‌اپ» کلیک کنید تا بارکد تولید شود.</div>`
+            ? `<div class="info-banner olive" style="font-size:0.84rem;">✅ این خط واتس‌اپ متصل و آماده ارسال و دریافت پیام است.</div>`
+            : `<div style="font-size:0.82rem; color:var(--text-muted);">روی «اتصال / دریافت QR Code» کلیک کنید تا بارکد تولید شود.</div>`
         }
         ${
           Array.isArray(waState.debugLog) && waState.debugLog.length > 0
-            ? `<div class="ltr" style="margin-top:10px; text-align:left; font-size:0.72rem; color:var(--text-muted); background:#fff; padding:8px; border-radius:8px; border:1px solid var(--border-light); max-height:110px; overflow-y:auto; white-space:pre-wrap;">${escapeHtml(waState.debugLog.join('\n'))}</div>`
+            ? `<div class="ltr" style="margin-top:8px; text-align:left; font-size:0.7rem; color:var(--text-muted); background:#fff; padding:6px; border-radius:8px; border:1px solid var(--border-light); max-height:90px; overflow-y:auto; white-space:pre-wrap;">${escapeHtml(waState.debugLog.join('\n'))}</div>`
             : ''
         }
       `;
     }
 
-    paintWaStatusBox(wa);
-
-    if (window._waConnPollTimer) {
-      clearInterval(window._waConnPollTimer);
-      window._waConnPollTimer = null;
-    }
-
-    async function refreshWaStatusInPlace(showSuccessToast = false) {
-      try {
-        const latest = await apiFetch('/api/outreach/overview');
-        const nextWa = latest?.connections?.whatsapp;
-        if (nextWa) {
-          paintWaStatusBox(nextWa);
-          if (showSuccessToast) {
-            showToast(`وضعیت واتس‌اپ: ${nextWa.status}`, 'info');
-          }
-          if (nextWa.status === 'connected' && window._waConnPollTimer) {
-            clearInterval(window._waConnPollTimer);
-            window._waConnPollTimer = null;
-          }
-        }
-      } catch {}
-    }
-
-    if (activeSubTab === 'connections' && (wa.status === 'qr_ready' || wa.status === 'connecting')) {
-      window._waConnPollTimer = setInterval(() => {
-        if (activeSubTab !== 'connections' || !document.getElementById('waStatusBox')) {
-          clearInterval(window._waConnPollTimer);
-          window._waConnPollTimer = null;
-          return;
-        }
-        refreshWaStatusInPlace(false);
-      }, 5000);
-    }
-
-    document.getElementById('waCheckStatusBtn')?.addEventListener('click', () => {
-      refreshWaStatusInPlace(true);
-    });
-
-    document.getElementById('waStartConnectBtn')?.addEventListener('click', async () => {
-      try {
-        const proxyUrl = document.getElementById('waProxyInput').value.trim();
-        await apiFetch('/api/outreach/whatsapp/connect', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ proxyUrl, forceNewQr: false }),
-        });
-        showToast('درخواست اتصال واتس‌اپ ارسال شد. ۳ ثانیه صبر کنید...', 'info');
-        setTimeout(() => renderOutreachAdminTab(rootContainer), 3200);
-      } catch (err) {
-        showToast(err.message, 'error');
-      }
-    });
-
-    document.getElementById('waRefreshQrBtn')?.addEventListener('click', async () => {
-      try {
-        const proxyUrl = document.getElementById('waProxyInput').value.trim();
-        await apiFetch('/api/outreach/whatsapp/connect', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ proxyUrl, forceNewQr: true }),
-        });
-        showToast('در حال تولید QR Code جدید...', 'info');
-        setTimeout(() => renderOutreachAdminTab(rootContainer), 3500);
-      } catch (err) {
-        showToast(err.message, 'error');
-      }
-    });
-
-    function paintProxyTestResult(res) {
-      const box = document.getElementById('proxyTestResultBox');
+    function paintProxyTestResult(accountId, res) {
+      const box = subContainer.querySelector(`.wa-proxy-test-result[data-account-id="${accountId}"]`);
       if (!box) return;
       if (!res) {
         box.innerHTML = '';
@@ -830,153 +822,276 @@
       }
       if (res.whatsappReachable) {
         box.innerHTML = `
-          <div class="info-banner olive" style="padding:10px; font-size:0.82rem;">
-            <div><strong>✅ پروکسی متصل و سالم است!</strong> (دسترسی به واتس‌اپ برقرار — پینگ: ${toPersianDigits(res.latencyMs || 0)} میلی‌ثانیه)</div>
-            <div style="margin-top:4px;">
+          <div class="info-banner olive" style="padding:8px; font-size:0.78rem;">
+            <div><strong>✅ پروکسی متصل و سالم است!</strong> (پینگ: ${toPersianDigits(res.latencyMs || 0)}ms)</div>
+            <div style="margin-top:2px;">
               🌍 کشور: <strong>${escapeHtml(res.country || 'نامشخص')}${res.countryCode ? ` (${escapeHtml(res.countryCode)})` : ''}</strong>
-              ${res.city ? ` — شهر: <strong>${escapeHtml(res.city)}</strong>` : ''}
-              | آی‌پی خروجی: <strong class="ltr">${escapeHtml(res.exitIp || '-')}</strong>
-              ${res.isp ? ` | ارائه‌دهنده: <span class="ltr">${escapeHtml(res.isp)}</span>` : ''}
+              | آی‌پی: <strong class="ltr">${escapeHtml(res.exitIp || '-')}</strong>
             </div>
           </div>
         `;
       } else {
         box.innerHTML = `
-          <div class="info-banner" style="padding:10px; font-size:0.82rem; border-color:#fca5a5; background:#fef2f2; color:#991b1b;">
+          <div class="info-banner" style="padding:8px; font-size:0.78rem; border-color:#fca5a5; background:#fef2f2; color:#991b1b;">
             <div><strong>❌ پروکسی به واتس‌اپ متصل نشد</strong></div>
-            ${res.exitIp ? `<div>🌍 کشور: ${escapeHtml(res.country || '-')} | آی‌پی: <span class="ltr">${escapeHtml(res.exitIp)}</span></div>` : ''}
-            ${res.error ? `<div class="ltr" style="margin-top:4px;">${escapeHtml(res.error)}</div>` : ''}
+            ${res.error ? `<div class="ltr" style="margin-top:2px;">${escapeHtml(res.error)}</div>` : ''}
           </div>
         `;
       }
     }
 
-    if (wa.vlessTunnel?.lastTestResult) {
-      paintProxyTestResult(wa.vlessTunnel.lastTestResult);
+    for (const wa of waAccounts) {
+      paintWaStatusBox(wa);
+      if (wa.vlessTunnel?.lastTestResult && wa.accountId === 'wa_1') {
+        paintProxyTestResult(wa.accountId, wa.vlessTunnel.lastTestResult);
+      }
     }
 
-    document.getElementById('applyProxyBtn')?.addEventListener('click', async () => {
-      const proxyUrl = document.getElementById('waProxyInput').value.trim();
-      const box = document.getElementById('proxyTestResultBox');
-      if (box) box.innerHTML = `<div style="color:var(--text-secondary);">⏳ در حال اعمال پروکسی، بررسی آی‌پی/کشور و تست اتصال به واتس‌اپ...</div>`;
+    if (window._waConnPollTimer) {
+      clearInterval(window._waConnPollTimer);
+      window._waConnPollTimer = null;
+    }
+
+    async function refreshAllWaStatusInPlace(targetAccountId = null, showSuccessToast = false) {
       try {
-        const res = await apiFetch('/api/outreach/proxy/apply', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ proxyUrl }),
-        });
-        paintProxyTestResult(res.testResult);
-        if (res.whatsapp) paintWaStatusBox(res.whatsapp);
-        showToast(res.message, res.testResult?.whatsappReachable ? 'success' : 'error');
-      } catch (err) {
-        if (box) box.innerHTML = `<div style="color:var(--accent-danger);">${escapeHtml(err.message)}</div>`;
-        showToast(err.message, 'error');
-      }
+        const latest = await apiFetch('/api/outreach/overview');
+        const list = latest?.connections?.whatsappAccounts || [latest?.connections?.whatsapp].filter(Boolean);
+        for (const nextWa of list) {
+          paintWaStatusBox(nextWa);
+          if (showSuccessToast && (!targetAccountId || nextWa.accountId === targetAccountId)) {
+            showToast(`${nextWa.label || nextWa.accountId}: ${nextWa.status}`, 'info');
+          }
+        }
+        const anyPending = list.some((w) => w.status === 'qr_ready' || w.status === 'connecting');
+        if (!anyPending && window._waConnPollTimer) {
+          clearInterval(window._waConnPollTimer);
+          window._waConnPollTimer = null;
+        }
+      } catch {}
+    }
+
+    if (activeSubTab === 'connections' && waAccounts.some((w) => w.status === 'qr_ready' || w.status === 'connecting')) {
+      window._waConnPollTimer = setInterval(() => {
+        if (activeSubTab !== 'connections' || !subContainer.querySelector('.wa-status-box')) {
+          clearInterval(window._waConnPollTimer);
+          window._waConnPollTimer = null;
+          return;
+        }
+        refreshAllWaStatusInPlace(null, false);
+      }, 5000);
+    }
+
+    // WhatsApp per-account event bindings
+    subContainer.querySelectorAll('.wa-check-btn').forEach((btn) => {
+      btn.addEventListener('click', () => refreshAllWaStatusInPlace(btn.dataset.accountId, true));
     });
 
-    document.getElementById('testProxyBtn')?.addEventListener('click', async () => {
-      const proxyUrl = document.getElementById('waProxyInput').value.trim();
-      const box = document.getElementById('proxyTestResultBox');
-      if (box) box.innerHTML = `<div style="color:var(--text-secondary);">⏳ در حال تست پروکسی و دریافت کشور و آی‌پی...</div>`;
-      try {
-        const res = await apiFetch('/api/outreach/proxy/test', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ proxyUrl }),
-        });
-        paintProxyTestResult(res.testResult);
-      } catch (err) {
-        if (box) box.innerHTML = `<div style="color:var(--accent-danger);">${escapeHtml(err.message)}</div>`;
-        showToast(err.message, 'error');
-      }
+    subContainer.querySelectorAll('.wa-connect-btn').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        const accountId = btn.dataset.accountId;
+        const proxyUrl = subContainer.querySelector(`.wa-proxy-input[data-account-id="${accountId}"]`)?.value.trim() || '';
+        try {
+          await apiFetch('/api/outreach/whatsapp/connect', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ accountId, proxyUrl, forceNewQr: false }),
+          });
+          showToast('درخواست اتصال واتس‌اپ ارسال شد. ۳ ثانیه صبر کنید...', 'info');
+          setTimeout(() => renderOutreachAdminTab(rootContainer), 3200);
+        } catch (err) {
+          showToast(err.message, 'error');
+        }
+      });
     });
 
-    document.getElementById('waLogoutBtn')?.addEventListener('click', async () => {
-      try {
-        await apiFetch('/api/outreach/whatsapp/logout', { method: 'POST' });
-        showToast('نشست واتس‌اپ پاک شد.', 'info');
-        renderOutreachAdminTab(rootContainer);
-      } catch (err) {
-        showToast(err.message, 'error');
-      }
+    subContainer.querySelectorAll('.wa-refresh-qr-btn').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        const accountId = btn.dataset.accountId;
+        const proxyUrl = subContainer.querySelector(`.wa-proxy-input[data-account-id="${accountId}"]`)?.value.trim() || '';
+        try {
+          await apiFetch('/api/outreach/whatsapp/connect', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ accountId, proxyUrl, forceNewQr: true }),
+          });
+          showToast('در حال تولید QR Code جدید...', 'info');
+          setTimeout(() => renderOutreachAdminTab(rootContainer), 3500);
+        } catch (err) {
+          showToast(err.message, 'error');
+        }
+      });
     });
 
-    document.getElementById('baleStartBrowserBtn')?.addEventListener('click', async () => {
-      try {
-        showToast('در حال راه‌اندازی مرورگر بله وب...', 'info');
-        await apiFetch('/api/outreach/bale/start', { method: 'POST' });
-        renderOutreachAdminTab(rootContainer);
-      } catch (err) {
-        showToast(err.message, 'error');
-      }
+    subContainer.querySelectorAll('.wa-apply-proxy-btn').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        const accountId = btn.dataset.accountId;
+        const proxyUrl = subContainer.querySelector(`.wa-proxy-input[data-account-id="${accountId}"]`)?.value.trim() || '';
+        const box = subContainer.querySelector(`.wa-proxy-test-result[data-account-id="${accountId}"]`);
+        if (box) box.innerHTML = `<div style="color:var(--text-secondary);">⏳ در حال اعمال پروکسی و تست اتصال...</div>`;
+        try {
+          const res = await apiFetch('/api/outreach/proxy/apply', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ accountId, proxyUrl }),
+          });
+          paintProxyTestResult(accountId, res.testResult);
+          if (res.whatsapp) paintWaStatusBox(res.whatsapp);
+          showToast(res.message, res.testResult?.whatsappReachable ? 'success' : 'error');
+        } catch (err) {
+          if (box) box.innerHTML = `<div style="color:var(--accent-danger);">${escapeHtml(err.message)}</div>`;
+          showToast(err.message, 'error');
+        }
+      });
     });
 
-    document.getElementById('baleSelectIranBtn')?.addEventListener('click', async () => {
-      try {
-        showToast('در حال انتخاب ایران (+98) در صفحه بله وب...', 'info');
-        await apiFetch('/api/outreach/bale/select-iran', { method: 'POST' });
-        renderOutreachAdminTab(rootContainer);
-      } catch (err) {
-        showToast(err.message, 'error');
-      }
+    subContainer.querySelectorAll('.wa-test-proxy-btn').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        const accountId = btn.dataset.accountId;
+        const proxyUrl = subContainer.querySelector(`.wa-proxy-input[data-account-id="${accountId}"]`)?.value.trim() || '';
+        const box = subContainer.querySelector(`.wa-proxy-test-result[data-account-id="${accountId}"]`);
+        if (box) box.innerHTML = `<div style="color:var(--text-secondary);">⏳ در حال تست پروکسی...</div>`;
+        try {
+          const res = await apiFetch('/api/outreach/proxy/test', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ accountId, proxyUrl }),
+          });
+          paintProxyTestResult(accountId, res.testResult);
+        } catch (err) {
+          if (box) box.innerHTML = `<div style="color:var(--accent-danger);">${escapeHtml(err.message)}</div>`;
+          showToast(err.message, 'error');
+        }
+      });
     });
 
-    document.getElementById('baleRefreshShotBtn')?.addEventListener('click', async () => {
-      try {
-        await apiFetch('/api/outreach/bale/screenshot', { method: 'POST' });
-        renderOutreachAdminTab(rootContainer);
-      } catch (err) {
-        showToast(err.message, 'error');
-      }
+    subContainer.querySelectorAll('.wa-logout-btn').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        const accountId = btn.dataset.accountId;
+        try {
+          await apiFetch('/api/outreach/whatsapp/logout', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ accountId }),
+          });
+          showToast('نشست واتس‌اپ پاک شد.', 'info');
+          renderOutreachAdminTab(rootContainer);
+        } catch (err) {
+          showToast(err.message, 'error');
+        }
+      });
     });
 
-    document.getElementById('baleLogoutBtn')?.addEventListener('click', async () => {
-      try {
-        await apiFetch('/api/outreach/bale/logout', { method: 'POST' });
-        showToast('نشست بله وب بسته و پاک شد.', 'info');
-        renderOutreachAdminTab(rootContainer);
-      } catch (err) {
-        showToast(err.message, 'error');
-      }
+    // Bale per-account event bindings
+    subContainer.querySelectorAll('.bale-start-btn').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        const accountId = btn.dataset.accountId;
+        try {
+          showToast('در حال راه‌اندازی مرورگر بله وب...', 'info');
+          await apiFetch('/api/outreach/bale/start', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ accountId }),
+          });
+          renderOutreachAdminTab(rootContainer);
+        } catch (err) {
+          showToast(err.message, 'error');
+        }
+      });
     });
 
-    document.getElementById('balePhoneForm')?.addEventListener('submit', async (e) => {
-      e.preventDefault();
-      const phone = document.getElementById('baleLoginPhoneInput').value.trim();
-      if (!phone) return;
-      try {
-        showToast('در حال وارد کردن شماره در بله وب...', 'info');
-        await apiFetch('/api/outreach/bale/login-phone', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ phone }),
-        });
-        renderOutreachAdminTab(rootContainer);
-      } catch (err) {
-        showToast(err.message, 'error');
-      }
+    subContainer.querySelectorAll('.bale-iran-btn').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        const accountId = btn.dataset.accountId;
+        try {
+          showToast('در حال انتخاب ایران (+98) در صفحه بله وب...', 'info');
+          await apiFetch('/api/outreach/bale/select-iran', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ accountId }),
+          });
+          renderOutreachAdminTab(rootContainer);
+        } catch (err) {
+          showToast(err.message, 'error');
+        }
+      });
     });
 
-    document.getElementById('baleOtpForm')?.addEventListener('submit', async (e) => {
-      e.preventDefault();
-      const code = document.getElementById('baleLoginOtpInput').value.trim();
-      if (!code) return;
-      try {
-        showToast('در حال ثبت کد تایید در بله وب...', 'info');
-        await apiFetch('/api/outreach/bale/login-otp', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ code }),
-        });
-        renderOutreachAdminTab(rootContainer);
-      } catch (err) {
-        showToast(err.message, 'error');
-      }
+    subContainer.querySelectorAll('.bale-shot-btn').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        const accountId = btn.dataset.accountId;
+        try {
+          await apiFetch('/api/outreach/bale/screenshot', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ accountId }),
+          });
+          renderOutreachAdminTab(rootContainer);
+        } catch (err) {
+          showToast(err.message, 'error');
+        }
+      });
     });
 
-    const shotImg = document.getElementById('baleLiveScreenshotImg');
-    if (shotImg) {
+    subContainer.querySelectorAll('.bale-logout-btn').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        const accountId = btn.dataset.accountId;
+        try {
+          await apiFetch('/api/outreach/bale/logout', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ accountId }),
+          });
+          showToast('نشست بله وب بسته و پاک شد.', 'info');
+          renderOutreachAdminTab(rootContainer);
+        } catch (err) {
+          showToast(err.message, 'error');
+        }
+      });
+    });
+
+    subContainer.querySelectorAll('.bale-phone-form').forEach((form) => {
+      form.addEventListener('submit', async (e) => {
+        e.preventDefault();
+        const accountId = form.dataset.accountId;
+        const phone = form.querySelector('.bale-phone-input')?.value.trim();
+        if (!phone) return;
+        try {
+          showToast('در حال وارد کردن شماره در بله وب...', 'info');
+          await apiFetch('/api/outreach/bale/login-phone', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ accountId, phone }),
+          });
+          renderOutreachAdminTab(rootContainer);
+        } catch (err) {
+          showToast(err.message, 'error');
+        }
+      });
+    });
+
+    subContainer.querySelectorAll('.bale-otp-form').forEach((form) => {
+      form.addEventListener('submit', async (e) => {
+        e.preventDefault();
+        const accountId = form.dataset.accountId;
+        const code = form.querySelector('.bale-otp-input')?.value.trim();
+        if (!code) return;
+        try {
+          showToast('در حال ثبت کد تایید در بله وب...', 'info');
+          await apiFetch('/api/outreach/bale/login-otp', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ accountId, code }),
+          });
+          renderOutreachAdminTab(rootContainer);
+        } catch (err) {
+          showToast(err.message, 'error');
+        }
+      });
+    });
+
+    subContainer.querySelectorAll('.bale-live-img').forEach((shotImg) => {
       shotImg.addEventListener('click', async (e) => {
+        const accountId = shotImg.dataset.accountId;
         const rect = shotImg.getBoundingClientRect();
         const scaleX = 1280 / rect.width;
         const scaleY = 820 / rect.height;
@@ -986,14 +1101,14 @@
           await apiFetch('/api/outreach/bale/interact', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ action: 'click', x, y }),
+            body: JSON.stringify({ accountId, action: 'click', x, y }),
           });
           renderOutreachAdminTab(rootContainer);
         } catch (err) {
           showToast(err.message, 'error');
         }
       });
-    }
+    });
   }
 
   // ---------------- 3. BULK IMPORT 2000 CONTACTS SUB-TAB ----------------
@@ -1093,12 +1208,24 @@
 
           <div class="form-grid">
             <div class="field">
-              <label>سقف ارسال روزانه واتس‌اپ (پیشنهاد: ۳۵ تا ۵۰)</label>
+              <label>سقف ارسال روزانه هر خط واتس‌اپ (پیشنهاد: ۳۵ تا ۵۰)</label>
               <input type="number" name="waDailyLimit" min="5" max="250" value="${s.waDailyLimit}" />
             </div>
             <div class="field">
-              <label>سقف ارسال روزانه بله (پیشنهاد: ۳۰ تا ۴۵)</label>
+              <label>سقف ارسال روزانه هر خط بله (پیشنهاد: ۳۰ تا ۴۵)</label>
               <input type="number" name="baleDailyLimit" min="5" max="250" value="${s.baleDailyLimit}" />
+            </div>
+
+            <div class="field full">
+              <label>نحوه تقسیم لیست شماره‌ها بین بله و واتس‌اپ</label>
+              <select name="splitMode">
+                <option value="alternating" ${s.splitMode !== 'both_independent' ? 'selected' : ''}>
+                  ✅ تقسیم یکی در میان بین بله و واتس‌اپ (هر شماره فقط در یک پیام‌رسان پیام بگیرد)
+                </option>
+                <option value="both_independent" ${s.splitMode === 'both_independent' ? 'selected' : ''}>
+                  ارسال مستقل روی هر دو پیام‌رسان (امکان ارسال به یک شماره در هر دو)
+                </option>
+              </select>
             </div>
 
             <div class="field">
@@ -1186,6 +1313,7 @@
       const payload = {
         waDailyLimit: Number(fd.get('waDailyLimit')),
         baleDailyLimit: Number(fd.get('baleDailyLimit')),
+        splitMode: fd.get('splitMode') || 'alternating',
         minDelaySec: Number(fd.get('minDelaySec')),
         maxDelaySec: Number(fd.get('maxDelaySec')),
         workHourStart: Number(fd.get('workHourStart')),

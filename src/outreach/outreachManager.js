@@ -46,39 +46,82 @@ function parseTemplatesJson(raw) {
 
 class OutreachManager {
   constructor() {
-    this.wa = new WhatsAppClient();
-    this.bale = new BaleWebClient();
+    this.waAccounts = [
+      new WhatsAppClient({
+        accountId: 'wa_1',
+        label: 'خط واتس‌اپ ۱ (اصلی)',
+        authDir: path.join(config.DATA_DIR, 'wa_auth'),
+        proxySettingKey: 'outreach_wa_proxy_url',
+        fallbackProxySettingKey: 'outreach_wa_proxy_url',
+      }),
+      new WhatsAppClient({
+        accountId: 'wa_2',
+        label: 'خط واتس‌اپ ۲ (شماره دوم)',
+        authDir: path.join(config.DATA_DIR, 'wa_auth_2'),
+        proxySettingKey: 'outreach_wa_proxy_url_2',
+        fallbackProxySettingKey: 'outreach_wa_proxy_url',
+      }),
+    ];
 
-    this.waNextSendAt = 0;
-    this.baleNextSendAt = 0;
-    this.waConsecutiveErrors = 0;
-    this.baleConsecutiveErrors = 0;
+    this.baleAccounts = [
+      new BaleWebClient({
+        accountId: 'bale_1',
+        label: 'خط بله ۱ (اصلی)',
+        profileDir: path.join(config.DATA_DIR, 'bale_profile'),
+        proxySettingKey: 'outreach_bale_proxy_url',
+      }),
+      new BaleWebClient({
+        accountId: 'bale_2',
+        label: 'خط بله ۲ (شماره دوم)',
+        profileDir: path.join(config.DATA_DIR, 'bale_profile_2'),
+        proxySettingKey: 'outreach_bale_proxy_url_2',
+      }),
+    ];
+
+    // Primary aliases for backwards compatibility
+    this.wa = this.waAccounts[0];
+    this.bale = this.baleAccounts[0];
+
+    this.accountNextSendAt = new Map();
+    this.accountConsecutiveErrors = new Map();
+    this.processingAccounts = new Set();
+    this.inFlightContactIds = new Set();
     this.schedulerTimer = null;
-    this.processingWa = false;
-    this.processingBale = false;
+    this.watchdogTimer = null;
 
     this._bindEvents();
   }
 
+  getAccountClient(channel, accountId = '') {
+    const list = channel === 'bale' ? this.baleAccounts : this.waAccounts;
+    if (accountId) {
+      const exact = list.find((a) => a.accountId === accountId);
+      if (exact) return exact;
+    }
+    const connected = list.find((a) => a.status === 'connected');
+    return connected || list[0];
+  }
+
   init() {
-    const waCreds = path.join(config.DATA_DIR, 'wa_auth', 'creds.json');
-    const baleProfileDir = path.join(config.DATA_DIR, 'bale_profile');
-
-    // Auto-resume WhatsApp session if credentials already exist on disk
-    if (fs.existsSync(waCreds)) {
-      this.wa.start().catch((err) => {
-        console.error('[Outreach] Auto-start WhatsApp error:', err.message);
-      });
-    }
-
-    // Auto-resume Bale Web browser if profile already exists on disk
-    if (fs.existsSync(baleProfileDir)) {
-      setTimeout(() => {
-        this.bale.start().catch((err) => {
-          console.error('[Outreach] Auto-start Bale error:', err.message);
+    // Auto-resume all WhatsApp accounts that have saved credentials on disk
+    for (const waClient of this.waAccounts) {
+      if (waClient.hasSavedSession()) {
+        waClient.start().catch((err) => {
+          console.error(`[Outreach] Auto-start ${waClient.accountId} error:`, err.message);
         });
-      }, 2000);
+      }
     }
+
+    // Auto-resume all Bale Web browsers that have saved profiles on disk
+    this.baleAccounts.forEach((baleClient, idx) => {
+      if (baleClient.hasSavedProfile()) {
+        setTimeout(() => {
+          baleClient.start().catch((err) => {
+            console.error(`[Outreach] Auto-start ${baleClient.accountId} error:`, err.message);
+          });
+        }, 2000 + idx * 2500);
+      }
+    });
 
     if (this.schedulerTimer) clearInterval(this.schedulerTimer);
     this.schedulerTimer = setInterval(() => {
@@ -87,52 +130,61 @@ class OutreachManager {
       });
     }, 10000);
 
-    // 30s Always-On Keep-Alive Watchdog: automatically recovers WhatsApp & Bale if disconnected, errored, or crashed
+    // 30s Always-On Keep-Alive Watchdog: automatically recovers all WhatsApp & Bale accounts if disconnected/errored
     if (this.watchdogTimer) clearInterval(this.watchdogTimer);
     this.watchdogTimer = setInterval(() => {
-      if (
-        fs.existsSync(waCreds) &&
-        !this.wa.manualStop &&
-        (this.wa.status === 'disconnected' || this.wa.status === 'error')
-      ) {
-        this.wa.start().catch(() => {});
+      for (const waClient of this.waAccounts) {
+        if (
+          waClient.hasSavedSession() &&
+          !waClient.manualStop &&
+          (waClient.status === 'disconnected' || waClient.status === 'error')
+        ) {
+          waClient.start().catch(() => {});
+        }
       }
-      if (
-        fs.existsSync(baleProfileDir) &&
-        (this.bale.status === 'disconnected' ||
-          this.bale.status === 'error' ||
-          !this.bale.page ||
-          this.bale.page.isClosed())
-      ) {
-        this.bale.start().catch(() => {});
+      for (const baleClient of this.baleAccounts) {
+        if (
+          baleClient.hasSavedProfile() &&
+          (baleClient.status === 'disconnected' ||
+            baleClient.status === 'error' ||
+            !baleClient.page ||
+            baleClient.page.isClosed())
+        ) {
+          baleClient.start().catch(() => {});
+        }
       }
     }, 30000);
   }
 
   _bindEvents() {
-    this.wa.on('inbound_message', (payload) => {
-      this.handleInboundMessage(payload).catch((err) => {
-        console.error('[Outreach] WA inbound error:', err.message);
+    for (const waClient of this.waAccounts) {
+      waClient.on('inbound_message', (payload) => {
+        this.handleInboundMessage(payload).catch((err) => {
+          console.error(`[Outreach] ${waClient.accountId} inbound error:`, err.message);
+        });
       });
-    });
 
-    this.wa.on('human_outbound', (payload) => {
-      this.handleHumanPhoneTakeover(payload).catch((err) => {
-        console.error('[Outreach] WA human takeover error:', err.message);
+      waClient.on('human_outbound', (payload) => {
+        this.handleHumanPhoneTakeover(payload).catch((err) => {
+          console.error(`[Outreach] ${waClient.accountId} human takeover error:`, err.message);
+        });
       });
-    });
+    }
 
-    this.bale.on('inbound_message', (payload) => {
-      this.handleInboundMessage(payload).catch((err) => {
-        console.error('[Outreach] Bale inbound error:', err.message);
+    for (const baleClient of this.baleAccounts) {
+      baleClient.on('inbound_message', (payload) => {
+        this.handleInboundMessage(payload).catch((err) => {
+          console.error(`[Outreach] ${baleClient.accountId} inbound error:`, err.message);
+        });
       });
-    });
+    }
   }
 
   getOutreachSettings() {
     return {
       waCampaignEnabled: getSetting('outreach_wa_campaign_enabled', 'false') === 'true',
       baleCampaignEnabled: getSetting('outreach_bale_campaign_enabled', 'false') === 'true',
+      splitMode: getSetting('outreach_split_mode', 'alternating') || 'alternating',
       autoReplyEnabled: getSetting('outreach_auto_reply_enabled', 'true') === 'true',
       warmupEnabled: getSetting('outreach_warmup_enabled', 'true') === 'true',
       waDailyLimit: Math.max(1, Number(getSetting('outreach_wa_daily_limit', '45')) || 45),
@@ -142,7 +194,9 @@ class OutreachManager {
       workHourStart: Number(getSetting('outreach_work_hour_start', '9')) || 9,
       workHourEnd: Number(getSetting('outreach_work_hour_end', '21')) || 21,
       waProxyUrl: getSetting('outreach_wa_proxy_url', ''),
+      waProxyUrl2: getSetting('outreach_wa_proxy_url_2', ''),
       baleProxyUrl: getSetting('outreach_bale_proxy_url', ''),
+      baleProxyUrl2: getSetting('outreach_bale_proxy_url_2', ''),
       adminAlertPhone: config.normalizePhone(getSetting('outreach_admin_alert_phone', config.ADMIN_PHONE)),
       adminAlertChannel: getSetting('outreach_admin_alert_channel', 'both'),
       templates: parseTemplatesJson(getSetting('outreach_templates_json', '[]')),
@@ -155,6 +209,7 @@ class OutreachManager {
     const map = {
       waCampaignEnabled: 'outreach_wa_campaign_enabled',
       baleCampaignEnabled: 'outreach_bale_campaign_enabled',
+      splitMode: 'outreach_split_mode',
       autoReplyEnabled: 'outreach_auto_reply_enabled',
       warmupEnabled: 'outreach_warmup_enabled',
       waDailyLimit: 'outreach_wa_daily_limit',
@@ -164,7 +219,9 @@ class OutreachManager {
       workHourStart: 'outreach_work_hour_start',
       workHourEnd: 'outreach_work_hour_end',
       waProxyUrl: 'outreach_wa_proxy_url',
+      waProxyUrl2: 'outreach_wa_proxy_url_2',
       baleProxyUrl: 'outreach_bale_proxy_url',
+      baleProxyUrl2: 'outreach_bale_proxy_url_2',
       adminAlertPhone: 'outreach_admin_alert_phone',
       adminAlertChannel: 'outreach_admin_alert_channel',
     };
@@ -200,7 +257,7 @@ class OutreachManager {
   }
 
   /**
-   * Computes effective daily cap with gradual warm-up if enabled.
+   * Computes effective daily cap (per phone line) with gradual warm-up if enabled.
    */
   getEffectiveDailyCap(channel, settings) {
     const maxCap = channel === 'whatsapp' ? settings.waDailyLimit : settings.baleDailyLimit;
@@ -219,10 +276,30 @@ class OutreachManager {
     return maxCap;
   }
 
-  getSentTodayCount(channel) {
-    const col = channel === 'whatsapp' ? 'wa_sent_at' : 'bale_sent_at';
+  getSentTodayCount(channel, accountId = null) {
+    const sentCol = channel === 'whatsapp' ? 'wa_sent_at' : 'bale_sent_at';
+    const acctCol = channel === 'whatsapp' ? 'wa_account_id' : 'bale_account_id';
+    const primaryId = channel === 'whatsapp' ? 'wa_1' : 'bale_1';
+
+    if (accountId) {
+      if (accountId === primaryId) {
+        const row = db
+          .prepare(
+            `SELECT COUNT(*) AS c FROM outreach_contacts WHERE ${sentCol} >= date('now') AND (${acctCol} = ? OR ${acctCol} = '')`
+          )
+          .get(accountId);
+        return Number(row?.c || 0);
+      }
+      const row = db
+        .prepare(
+          `SELECT COUNT(*) AS c FROM outreach_contacts WHERE ${sentCol} >= date('now') AND ${acctCol} = ?`
+        )
+        .get(accountId);
+      return Number(row?.c || 0);
+    }
+
     const row = db
-      .prepare(`SELECT COUNT(*) AS c FROM outreach_contacts WHERE ${col} >= date('now')`)
+      .prepare(`SELECT COUNT(*) AS c FROM outreach_contacts WHERE ${sentCol} >= date('now')`)
       .get();
     return Number(row?.c || 0);
   }
@@ -434,7 +511,7 @@ class OutreachManager {
    * Handles when the admin replies directly from their WhatsApp mobile app on the separate phone line.
    * Automatically pauses the bot for that contact so the bot never interrupts the admin.
    */
-  async handleHumanPhoneTakeover({ channel, phone, text, externalId }) {
+  async handleHumanPhoneTakeover({ channel, accountId = '', phone, text, externalId }) {
     const norm = config.normalizePhone(phone);
     if (!config.isValidIranMobile(norm) || norm === config.ADMIN_PHONE) return;
 
@@ -442,9 +519,9 @@ class OutreachManager {
     if (!contact) return;
 
     db.prepare(`
-      INSERT INTO outreach_messages (contact_id, channel, direction, sender_type, body, external_id)
-      VALUES (?, ?, 'outbound', 'admin', ?, ?)
-    `).run(contact.id, channel, text, externalId || '');
+      INSERT INTO outreach_messages (contact_id, channel, account_id, direction, sender_type, body, external_id)
+      VALUES (?, ?, ?, 'outbound', 'admin', ?, ?)
+    `).run(contact.id, channel, accountId || '', text, externalId || '');
 
     db.prepare(`
       UPDATE outreach_contacts
@@ -457,7 +534,7 @@ class OutreachManager {
   /**
    * Handles any incoming message from an agent on WhatsApp or Bale.
    */
-  async handleInboundMessage({ channel, phone, text, pushName = '', externalId = '' }) {
+  async handleInboundMessage({ channel, accountId = '', phone, text, pushName = '', externalId = '' }) {
     const norm = config.normalizePhone(phone);
     if (!config.isValidIranMobile(norm)) return;
 
@@ -465,18 +542,20 @@ class OutreachManager {
     // Ignore messages coming from the admin alert phone to prevent feedback loops
     if (norm === settings.adminAlertPhone) return;
 
+    const acctCol = channel === 'whatsapp' ? 'wa_account_id' : 'bale_account_id';
     let contact = db.prepare('SELECT * FROM outreach_contacts WHERE phone = ?').get(norm);
     if (!contact) {
       const info = db
         .prepare(`
-          INSERT INTO outreach_contacts (phone, full_name, wa_status, bale_status)
-          VALUES (?, ?, ?, ?)
+          INSERT INTO outreach_contacts (phone, full_name, wa_status, bale_status, ${acctCol})
+          VALUES (?, ?, ?, ?, ?)
         `)
         .run(
           norm,
           pushName || '',
           channel === 'whatsapp' ? 'replied' : 'queued',
-          channel === 'bale' ? 'replied' : 'queued'
+          channel === 'bale' ? 'replied' : 'queued',
+          accountId || ''
         );
       contact = db.prepare('SELECT * FROM outreach_contacts WHERE id = ?').get(info.lastInsertRowid);
     } else if (!contact.full_name && pushName) {
@@ -494,9 +573,9 @@ class OutreachManager {
 
     // Record inbound message
     db.prepare(`
-      INSERT INTO outreach_messages (contact_id, channel, direction, sender_type, body, external_id)
-      VALUES (?, ?, 'inbound', 'contact', ?, ?)
-    `).run(contact.id, channel, text, externalId || '');
+      INSERT INTO outreach_messages (contact_id, channel, account_id, direction, sender_type, body, external_id)
+      VALUES (?, ?, ?, 'inbound', 'contact', ?, ?)
+    `).run(contact.id, channel, accountId || '', text, externalId || '');
 
     const statusCol = channel === 'whatsapp' ? 'wa_status' : 'bale_status';
     const timeCol = channel === 'whatsapp' ? 'wa_last_msg_at' : 'bale_last_msg_at';
@@ -508,10 +587,11 @@ class OutreachManager {
       UPDATE outreach_contacts
       SET ${statusCol} = ?,
           ${timeCol} = datetime('now'),
+          ${acctCol} = CASE WHEN ? != '' THEN ? ELSE ${acctCol} END,
           unread_count = unread_count + 1,
           updated_at = datetime('now')
       WHERE id = ?
-    `).run(nextStatus, contact.id);
+    `).run(nextStatus, accountId || '', accountId || '', contact.id);
 
     // Refresh contact row
     contact = db.prepare('SELECT * FROM outreach_contacts WHERE id = ?').get(contact.id);
@@ -560,12 +640,13 @@ class OutreachManager {
       `).run(decision.seriousReason || 'مورد جدی همکاری', contact.id);
     }
 
-    // Send automatic rule reply if autoReplyEnabled
+    // Send automatic rule reply if autoReplyEnabled on the same account that received the message
     if (settings.autoReplyEnabled && decision.replyText) {
       try {
         await this.sendDirectMessage(contact.id, channel, decision.replyText, {
           senderType: 'bot',
           matchedRule: decision.category,
+          accountId: accountId || contact[acctCol] || '',
         });
       } catch (err) {
         console.error(`[Outreach] Failed auto-reply on ${channel} to ${contact.phone}:`, err.message);
@@ -603,12 +684,14 @@ class OutreachManager {
       `🛑 ربات برای این شماره متوقف شد تا شما مستقیماً در ${channelLabel} یا پنل مدیریت پاسخ دهید.`;
 
     const pref = settings.adminAlertChannel || 'both';
-    const tryWa = (pref === 'both' || pref === 'whatsapp') && this.wa.status === 'connected';
-    const tryBale = (pref === 'both' || pref === 'bale') && this.bale.status === 'connected';
+    const waClient = this.getAccountClient('whatsapp');
+    const baleClient = this.getAccountClient('bale');
+    const tryWa = (pref === 'both' || pref === 'whatsapp') && waClient?.status === 'connected';
+    const tryBale = (pref === 'both' || pref === 'bale') && baleClient?.status === 'connected';
 
     if (tryWa) {
       try {
-        await this.wa.sendMessage(adminPhone, summaryText);
+        await waClient.sendMessage(adminPhone, summaryText);
       } catch (err) {
         console.error('[Outreach] Failed sending WA alert to admin:', err.message);
       }
@@ -616,7 +699,7 @@ class OutreachManager {
 
     if (tryBale) {
       try {
-        await this.bale.sendMessage(adminPhone, summaryText, { contactName: 'مدیریت نوکابین' });
+        await baleClient.sendMessage(adminPhone, summaryText, { contactName: 'مدیریت نوکابین' });
       } catch (err) {
         console.error('[Outreach] Failed sending Bale alert to admin:', err.message);
       }
@@ -630,7 +713,7 @@ class OutreachManager {
     contactId,
     channel,
     text,
-    { senderType = 'admin', matchedRule = '', templateIdx = null } = {}
+    { senderType = 'admin', matchedRule = '', templateIdx = null, accountId = '' } = {}
   ) {
     const contact = db.prepare('SELECT * FROM outreach_contacts WHERE id = ?').get(Number(contactId));
     if (!contact) {
@@ -642,11 +725,19 @@ class OutreachManager {
       throw new Error('متن پیام نمی‌تواند خالی باشد.');
     }
 
+    const acctCol = channel === 'whatsapp' ? 'wa_account_id' : 'bale_account_id';
+    const preferredAccountId = accountId || contact[acctCol] || '';
+    let client = this.getAccountClient(channel, preferredAccountId);
+    if (client.status !== 'connected' && !accountId) {
+      // Fallback to any connected account on that channel if the preferred one is offline
+      client = this.getAccountClient(channel, '');
+    }
+
     let sendRes;
     if (channel === 'whatsapp') {
-      sendRes = await this.wa.sendMessage(contact.phone, cleanText);
+      sendRes = await client.sendMessage(contact.phone, cleanText);
     } else if (channel === 'bale') {
-      sendRes = await this.bale.sendMessage(contact.phone, cleanText, {
+      sendRes = await client.sendMessage(contact.phone, cleanText, {
         contactName: contact.full_name || `مشاور ${contact.phone}`,
       });
     } else {
@@ -654,17 +745,26 @@ class OutreachManager {
     }
 
     db.prepare(`
-      INSERT INTO outreach_messages (contact_id, channel, direction, sender_type, body, matched_rule, external_id)
-      VALUES (?, ?, 'outbound', ?, ?, ?, ?)
-    `).run(contact.id, channel, senderType, cleanText, matchedRule || '', sendRes?.externalId || '');
+      INSERT INTO outreach_messages (contact_id, channel, account_id, direction, sender_type, body, matched_rule, external_id)
+      VALUES (?, ?, ?, 'outbound', ?, ?, ?, ?)
+    `).run(
+      contact.id,
+      channel,
+      client.accountId || '',
+      senderType,
+      cleanText,
+      matchedRule || '',
+      sendRes?.externalId || ''
+    );
 
     const timeCol = channel === 'whatsapp' ? 'wa_last_msg_at' : 'bale_last_msg_at';
     db.prepare(`
       UPDATE outreach_contacts
       SET ${timeCol} = datetime('now'),
+          ${acctCol} = CASE WHEN ${acctCol} = '' THEN ? ELSE ${acctCol} END,
           updated_at = datetime('now')
       WHERE id = ?
-    `).run(contact.id);
+    `).run(client.accountId || '', contact.id);
 
     // Only auto-pause bot when admin is replying to an existing inbound conversation (not initial manual invite)
     if (senderType === 'admin') {
@@ -682,8 +782,64 @@ class OutreachManager {
   }
 
   /**
-   * Periodic background scheduler tick: runs two independent campaigns (WhatsApp & Bale)
-   * with work-hours enforcement, warm-up daily caps, random human jitter, and circuit-breaker safety.
+   * Selects the next eligible contact for a campaign send, enforcing:
+   * 1) Never messaging the same phone number on both WhatsApp & Bale
+   * 2) 1-by-1 alternating split between WhatsApp (odd IDs) and Bale (even IDs) when splitMode === 'alternating'
+   * 3) Excluding any contact currently in-flight on another account/channel
+   */
+  _pickNextCampaignContact(channel, settings) {
+    const isWa = channel === 'whatsapp';
+    const statusCol = isWa ? 'wa_status' : 'bale_status';
+    const otherStatusCol = isWa ? 'bale_status' : 'wa_status';
+    const otherSentAtCol = isWa ? 'bale_sent_at' : 'wa_sent_at';
+
+    const inFlightIds = Array.from(this.inFlightContactIds);
+    const notInFlightClause =
+      inFlightIds.length > 0 ? `AND id NOT IN (${inFlightIds.map(() => '?').join(',')})` : '';
+
+    if (settings.splitMode === 'both_independent') {
+      return db
+        .prepare(`
+          SELECT * FROM outreach_contacts
+          WHERE ${statusCol} = 'queued'
+            AND wa_status != 'opted_out'
+            AND bale_status != 'opted_out'
+            ${notInFlightClause}
+          ORDER BY id ASC
+          LIMIT 1
+        `)
+        .get(...inFlightIds);
+    }
+
+    // Strict Single-Messenger Exclusion: never pick a contact already sent/replied/registered on the other messenger
+    const otherChannelActive = isWa
+      ? settings.baleCampaignEnabled && this.baleAccounts.some((b) => b.status === 'connected')
+      : settings.waCampaignEnabled && this.waAccounts.some((w) => w.status === 'connected');
+
+    const parityTarget = isWa ? 1 : 0;
+    const parityClause = otherChannelActive
+      ? `AND (id % 2 = ${parityTarget} OR ${otherStatusCol} IN ('failed', 'skipped'))`
+      : '';
+
+    return db
+      .prepare(`
+        SELECT * FROM outreach_contacts
+        WHERE ${statusCol} = 'queued'
+          AND ${otherStatusCol} NOT IN ('sent', 'replied', 'registered', 'opted_out')
+          AND ${otherSentAtCol} IS NULL
+          AND wa_status != 'opted_out'
+          AND bale_status != 'opted_out'
+          ${parityClause}
+          ${notInFlightClause}
+        ORDER BY (CASE WHEN id % 2 = ${parityTarget} THEN 0 ELSE 1 END), id ASC
+        LIMIT 1
+      `)
+      .get(...inFlightIds);
+  }
+
+  /**
+   * Periodic background scheduler tick: runs all connected WhatsApp & Bale accounts in parallel
+   * with work-hours enforcement, per-line warm-up daily caps, random human jitter, and circuit-breaker safety.
    */
   async runSchedulerTick() {
     const settings = this.getOutreachSettings();
@@ -698,59 +854,68 @@ class OutreachManager {
 
     const now = Date.now();
 
-    // 1. Independent WhatsApp Campaign
-    if (
-      settings.waCampaignEnabled &&
-      this.wa.status === 'connected' &&
-      !this.processingWa &&
-      now >= this.waNextSendAt
-    ) {
-      await this._processNextCampaignContact('whatsapp', settings);
+    if (settings.waCampaignEnabled) {
+      for (const waClient of this.waAccounts) {
+        const nextAt = this.accountNextSendAt.get(waClient.accountId) || 0;
+        if (
+          waClient.status === 'connected' &&
+          !this.processingAccounts.has(waClient.accountId) &&
+          now >= nextAt
+        ) {
+          this._processNextCampaignContact('whatsapp', waClient, settings).catch((err) => {
+            console.error(`[Outreach] ${waClient.accountId} campaign tick error:`, err.message);
+          });
+        }
+      }
     }
 
-    // 2. Independent Bale Campaign
-    if (
-      settings.baleCampaignEnabled &&
-      this.bale.status === 'connected' &&
-      !this.processingBale &&
-      now >= this.baleNextSendAt
-    ) {
-      await this._processNextCampaignContact('bale', settings);
+    if (settings.baleCampaignEnabled) {
+      for (const baleClient of this.baleAccounts) {
+        const nextAt = this.accountNextSendAt.get(baleClient.accountId) || 0;
+        if (
+          baleClient.status === 'connected' &&
+          !this.processingAccounts.has(baleClient.accountId) &&
+          now >= nextAt
+        ) {
+          this._processNextCampaignContact('bale', baleClient, settings).catch((err) => {
+            console.error(`[Outreach] ${baleClient.accountId} campaign tick error:`, err.message);
+          });
+        }
+      }
     }
   }
 
-  async _processNextCampaignContact(channel, settings) {
+  async _processNextCampaignContact(channel, client, settings) {
     const isWa = channel === 'whatsapp';
-    if (isWa) this.processingWa = true;
-    else this.processingBale = true;
+    const accountId = client.accountId;
+    this.processingAccounts.add(accountId);
+    let pickedContactId = null;
 
     try {
-      const sentToday = this.getSentTodayCount(channel);
+      const sentTodayByAccount = this.getSentTodayCount(channel, accountId);
       const effectiveCap = this.getEffectiveDailyCap(channel, settings);
-      if (sentToday >= effectiveCap) {
+      if (sentTodayByAccount >= effectiveCap) {
         return;
       }
+
+      const contact = this._pickNextCampaignContact(channel, settings);
+      if (!contact) {
+        return;
+      }
+
+      pickedContactId = contact.id;
+      this.inFlightContactIds.add(pickedContactId);
 
       const statusCol = isWa ? 'wa_status' : 'bale_status';
       const sentAtCol = isWa ? 'wa_sent_at' : 'bale_sent_at';
+      const acctCol = isWa ? 'wa_account_id' : 'bale_account_id';
       const tplCol = isWa ? 'wa_template_idx' : 'bale_template_idx';
       const errCol = isWa ? 'wa_error' : 'bale_error';
-
-      const contact = db
-        .prepare(`
-          SELECT * FROM outreach_contacts
-          WHERE ${statusCol} = 'queued'
-            AND wa_status != 'opted_out'
-            AND bale_status != 'opted_out'
-          ORDER BY id ASC
-          LIMIT 1
-        `)
-        .get();
-
-      if (!contact) {
-        // Queue completed
-        return;
-      }
+      const otherStatusCol = isWa ? 'bale_status' : 'wa_status';
+      const otherErrCol = isWa ? 'bale_error' : 'wa_error';
+      const otherSkipReason = isWa
+        ? 'ارسال‌شده در واتس‌اپ (جلوگیری از ارسال تکراری)'
+        : 'ارسال‌شده در بله (جلوگیری از ارسال تکراری)';
 
       const templates = settings.templates;
       const tplIdx = contact.id % templates.length;
@@ -760,20 +925,36 @@ class OutreachManager {
         await this.sendDirectMessage(contact.id, channel, messageBody, {
           senderType: 'campaign',
           templateIdx: tplIdx,
+          accountId,
         });
 
-        db.prepare(`
-          UPDATE outreach_contacts
-          SET ${statusCol} = 'sent',
-              ${sentAtCol} = datetime('now'),
-              ${tplCol} = ?,
-              ${errCol} = '',
-              updated_at = datetime('now')
-          WHERE id = ?
-        `).run(tplIdx, contact.id);
+        if (settings.splitMode !== 'both_independent') {
+          db.prepare(`
+            UPDATE outreach_contacts
+            SET ${statusCol} = 'sent',
+                ${sentAtCol} = datetime('now'),
+                ${acctCol} = ?,
+                ${tplCol} = ?,
+                ${errCol} = '',
+                ${otherStatusCol} = CASE WHEN ${otherStatusCol} = 'queued' THEN 'skipped' ELSE ${otherStatusCol} END,
+                ${otherErrCol} = CASE WHEN ${otherStatusCol} = 'queued' THEN ? ELSE ${otherErrCol} END,
+                updated_at = datetime('now')
+            WHERE id = ?
+          `).run(accountId, tplIdx, otherSkipReason, contact.id);
+        } else {
+          db.prepare(`
+            UPDATE outreach_contacts
+            SET ${statusCol} = 'sent',
+                ${sentAtCol} = datetime('now'),
+                ${acctCol} = ?,
+                ${tplCol} = ?,
+                ${errCol} = '',
+                updated_at = datetime('now')
+            WHERE id = ?
+          `).run(accountId, tplIdx, contact.id);
+        }
 
-        if (isWa) this.waConsecutiveErrors = 0;
-        else this.baleConsecutiveErrors = 0;
+        this.accountConsecutiveErrors.set(accountId, 0);
       } catch (err) {
         const isNotRegistered = err.code === 'NOT_ON_WHATSAPP';
         const failStatus = isNotRegistered ? 'skipped' : 'failed';
@@ -787,32 +968,32 @@ class OutreachManager {
         `).run(failStatus, String(err.message || 'خطا در ارسال'), contact.id);
 
         if (!isNotRegistered) {
-          if (isWa) {
-            this.waConsecutiveErrors++;
-            if (this.waConsecutiveErrors >= 5) {
-              setSetting('outreach_wa_campaign_enabled', 'false');
-              console.warn('[Outreach] Circuit breaker paused WhatsApp campaign after 5 consecutive errors.');
-            }
-          } else {
-            this.baleConsecutiveErrors++;
-            if (this.baleConsecutiveErrors >= 5) {
-              setSetting('outreach_bale_campaign_enabled', 'false');
-              console.warn('[Outreach] Circuit breaker paused Bale campaign after 5 consecutive errors.');
-            }
+          const nextErr = (this.accountConsecutiveErrors.get(accountId) || 0) + 1;
+          this.accountConsecutiveErrors.set(accountId, nextErr);
+
+          const list = isWa ? this.waAccounts : this.baleAccounts;
+          const connectedList = list.filter((a) => a.status === 'connected');
+          const allErrored =
+            connectedList.length > 0 &&
+            connectedList.every((a) => (this.accountConsecutiveErrors.get(a.accountId) || 0) >= 5);
+
+          if (allErrored) {
+            setSetting(isWa ? 'outreach_wa_campaign_enabled' : 'outreach_bale_campaign_enabled', 'false');
+            console.warn(`[Outreach] Circuit breaker paused ${channel} campaign after 5 consecutive errors.`);
           }
         }
       }
 
-      // Schedule next send with random human jitter
+      // Schedule next send for this account with random human jitter
       const minMs = settings.minDelaySec * 1000;
       const maxMs = Math.max(minMs + 5000, settings.maxDelaySec * 1000);
       const jitterMs = minMs + Math.floor(Math.random() * (maxMs - minMs));
-
-      if (isWa) this.waNextSendAt = Date.now() + jitterMs;
-      else this.baleNextSendAt = Date.now() + jitterMs;
+      this.accountNextSendAt.set(accountId, Date.now() + jitterMs);
     } finally {
-      if (isWa) this.processingWa = false;
-      else this.processingBale = false;
+      if (pickedContactId !== null) {
+        this.inFlightContactIds.delete(pickedContactId);
+      }
+      this.processingAccounts.delete(accountId);
     }
   }
 
@@ -846,32 +1027,64 @@ class OutreachManager {
 
     const waSentToday = this.getSentTodayCount('whatsapp');
     const baleSentToday = this.getSentTodayCount('bale');
-    const waEffectiveCap = this.getEffectiveDailyCap('whatsapp', settings);
-    const baleEffectiveCap = this.getEffectiveDailyCap('bale', settings);
+    const waPerAccountCap = this.getEffectiveDailyCap('whatsapp', settings);
+    const balePerAccountCap = this.getEffectiveDailyCap('bale', settings);
+
+    const waConnectedCount = this.waAccounts.filter((a) => a.status === 'connected').length;
+    const baleConnectedCount = this.baleAccounts.filter((a) => a.status === 'connected').length;
+    const waEffectiveCap = waPerAccountCap * Math.max(1, waConnectedCount);
+    const baleEffectiveCap = balePerAccountCap * Math.max(1, baleConnectedCount);
+
+    const whatsappAccounts = this.waAccounts.map((a) => ({
+      ...a.getState(),
+      sentToday: this.getSentTodayCount('whatsapp', a.accountId),
+      effectiveDailyCap: waPerAccountCap,
+      nextSendInSec: Math.max(0, Math.round(((this.accountNextSendAt.get(a.accountId) || 0) - Date.now()) / 1000)),
+      consecutiveErrors: this.accountConsecutiveErrors.get(a.accountId) || 0,
+    }));
+
+    const baleAccounts = this.baleAccounts.map((a) => ({
+      ...a.getState(),
+      sentToday: this.getSentTodayCount('bale', a.accountId),
+      effectiveDailyCap: balePerAccountCap,
+      nextSendInSec: Math.max(0, Math.round(((this.accountNextSendAt.get(a.accountId) || 0) - Date.now()) / 1000)),
+      consecutiveErrors: this.accountConsecutiveErrors.get(a.accountId) || 0,
+    }));
+
+    const primaryWa = whatsappAccounts.find((a) => a.status === 'connected') || whatsappAccounts[0];
+    const primaryBale = baleAccounts.find((a) => a.status === 'connected') || baleAccounts[0];
 
     return {
       ok: true,
       tehranTime: { dateStr, hour },
       connections: {
-        whatsapp: this.wa.getState(),
-        bale: this.bale.getState(),
+        whatsapp: primaryWa,
+        bale: primaryBale,
+        whatsappAccounts,
+        baleAccounts,
       },
       campaigns: {
         whatsapp: {
           enabled: settings.waCampaignEnabled,
           sentToday: waSentToday,
           effectiveDailyCap: waEffectiveCap,
+          perAccountCap: waPerAccountCap,
+          connectedAccounts: waConnectedCount,
+          totalAccounts: whatsappAccounts.length,
           configuredDailyLimit: settings.waDailyLimit,
-          nextSendInSec: Math.max(0, Math.round((this.waNextSendAt - Date.now()) / 1000)),
-          consecutiveErrors: this.waConsecutiveErrors,
+          nextSendInSec: Math.min(...whatsappAccounts.map((a) => a.nextSendInSec)),
+          consecutiveErrors: Math.max(...whatsappAccounts.map((a) => a.consecutiveErrors)),
         },
         bale: {
           enabled: settings.baleCampaignEnabled,
           sentToday: baleSentToday,
           effectiveDailyCap: baleEffectiveCap,
+          perAccountCap: balePerAccountCap,
+          connectedAccounts: baleConnectedCount,
+          totalAccounts: baleAccounts.length,
           configuredDailyLimit: settings.baleDailyLimit,
-          nextSendInSec: Math.max(0, Math.round((this.baleNextSendAt - Date.now()) / 1000)),
-          consecutiveErrors: this.baleConsecutiveErrors,
+          nextSendInSec: Math.min(...baleAccounts.map((a) => a.nextSendInSec)),
+          consecutiveErrors: Math.max(...baleAccounts.map((a) => a.consecutiveErrors)),
         },
       },
       stats: {

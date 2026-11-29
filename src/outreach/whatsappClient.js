@@ -9,7 +9,7 @@ const config = require('../config');
 const { getSetting } = require('../db');
 const { vlessTunnel } = require('./vlessTunnel');
 
-const AUTH_DIR = path.join(config.DATA_DIR, 'wa_auth');
+const DEFAULT_AUTH_DIR = path.join(config.DATA_DIR, 'wa_auth');
 
 function iranPhoneToWaJid(phone) {
   const norm = config.normalizePhone(phone);
@@ -41,8 +41,19 @@ function buildProxyAgent(proxyUrl) {
 }
 
 class WhatsAppClient extends EventEmitter {
-  constructor() {
+  constructor({
+    accountId = 'wa_1',
+    label = 'خط واتس‌اپ ۱',
+    authDir = DEFAULT_AUTH_DIR,
+    proxySettingKey = 'outreach_wa_proxy_url',
+    fallbackProxySettingKey = 'outreach_wa_proxy_url',
+  } = {}) {
     super();
+    this.accountId = accountId;
+    this.label = label;
+    this.authDir = authDir;
+    this.proxySettingKey = proxySettingKey;
+    this.fallbackProxySettingKey = fallbackProxySettingKey;
     this.sock = null;
     this.status = 'disconnected'; // disconnected | connecting | qr_ready | connected | error
     this.qrText = '';
@@ -61,19 +72,34 @@ class WhatsAppClient extends EventEmitter {
     const entry = `${new Date().toISOString().slice(11, 19)} ${msg}`;
     this.debugLog.push(entry);
     if (this.debugLog.length > 10) this.debugLog.shift();
-    console.log(`[WhatsApp] ${msg}`);
+    console.log(`[WhatsApp:${this.accountId}] ${msg}`);
+  }
+
+  _getEffectiveProxyUrl() {
+    const own = String(getSetting(this.proxySettingKey, '') || '').trim();
+    if (own) return own;
+    if (this.fallbackProxySettingKey && this.fallbackProxySettingKey !== this.proxySettingKey) {
+      return String(getSetting(this.fallbackProxySettingKey, '') || '').trim();
+    }
+    return '';
+  }
+
+  hasSavedSession() {
+    return fs.existsSync(path.join(this.authDir, 'creds.json'));
   }
 
   getState() {
-    const hasSavedSession = fs.existsSync(path.join(AUTH_DIR, 'creds.json'));
     return {
+      accountId: this.accountId,
+      label: this.label,
       status: this.status,
       qrDataUrl: this.qrDataUrl,
       connectedPhone: this.connectedPhone,
       connectedName: this.connectedName,
       lastError: this.lastError,
-      hasSavedSession,
-      proxyUrl: getSetting('outreach_wa_proxy_url', ''),
+      hasSavedSession: this.hasSavedSession(),
+      proxyUrl: getSetting(this.proxySettingKey, ''),
+      effectiveProxyUrl: this._getEffectiveProxyUrl(),
       vlessTunnel: vlessTunnel.getState(),
       debugLog: this.debugLog,
     };
@@ -110,7 +136,7 @@ class WhatsAppClient extends EventEmitter {
       this.status = 'connecting';
       this.connectingSince = Date.now();
       this.lastError = '';
-      fs.mkdirSync(AUTH_DIR, { recursive: true });
+      fs.mkdirSync(this.authDir, { recursive: true });
 
       const baileys = await import('@whiskeysockets/baileys');
       const makeWASocket = baileys.makeWASocket || baileys.default;
@@ -123,10 +149,10 @@ class WhatsAppClient extends EventEmitter {
         Browsers,
       } = baileys;
 
-      const { state, saveCreds } = await useMultiFileAuthState(AUTH_DIR);
+      const { state, saveCreds } = await useMultiFileAuthState(this.authDir);
 
       let version = DEFAULT_CONNECTION_CONFIG?.version || [2, 3000, 1043857760];
-      const rawProxyUrl = getSetting('outreach_wa_proxy_url', '');
+      const rawProxyUrl = this._getEffectiveProxyUrl();
       const resolvedProxyUrl = await vlessTunnel.resolveProxyUrl(rawProxyUrl);
       const agent = buildProxyAgent(resolvedProxyUrl);
       this._log(`Starting socket (proxy=${resolvedProxyUrl ? 'yes' : 'none'}, creds=${Boolean(state?.creds?.me?.id)}, ver=${version.join('.')})`);
@@ -223,7 +249,7 @@ class WhatsAppClient extends EventEmitter {
             this.connectedName = '';
             this.lastError = 'نشست واتس‌اپ از گوشی خارج شد (Logged Out). لطفاً مجدداً QR را اسکن کنید.';
             try {
-              fs.rmSync(AUTH_DIR, { recursive: true, force: true });
+              fs.rmSync(this.authDir, { recursive: true, force: true });
             } catch {}
           } else if (shouldReconnect) {
             const isRestartRequired = statusCode === DisconnectReason.restartRequired || statusCode === 515;
@@ -292,6 +318,7 @@ class WhatsAppClient extends EventEmitter {
               }
               this.emit('human_outbound', {
                 channel: 'whatsapp',
+                accountId: this.accountId,
                 phone,
                 text: cleanText,
                 externalId: msgId,
@@ -302,6 +329,7 @@ class WhatsAppClient extends EventEmitter {
             if (event.type === 'notify' || event.type === 'append') {
               this.emit('inbound_message', {
                 channel: 'whatsapp',
+                accountId: this.accountId,
                 phone,
                 text: cleanText,
                 pushName: msg.pushName || '',
@@ -342,8 +370,8 @@ class WhatsAppClient extends EventEmitter {
   async logout() {
     await this.stop();
     try {
-      if (fs.existsSync(AUTH_DIR)) {
-        fs.rmSync(AUTH_DIR, { recursive: true, force: true });
+      if (fs.existsSync(this.authDir)) {
+        fs.rmSync(this.authDir, { recursive: true, force: true });
       }
     } catch {}
     this.connectedPhone = '';
