@@ -298,8 +298,8 @@ db.exec(`
   db.exec(`
     UPDATE discovered_leads SET full_name = '' WHERE full_name IN ('درخواست بیعانه', 'کپی شد') OR full_name LIKE '%درخواست بیعانه%' OR full_name LIKE '%کلاهبرداری%';
     UPDATE outreach_contacts SET full_name = '' WHERE full_name IN ('درخواست بیعانه', 'کپی شد') OR full_name LIKE '%درخواست بیعانه%' OR full_name LIKE '%کلاهبرداری%';
-    UPDATE discovered_leads SET agency_name = TRIM(REPLACE(REPLACE(REPLACE(REPLACE(agency_name, 'همهٔ آگهی‌ها', ''), 'همه آگهی‌ها', ''), 'همه اگهی ها', ''), 'همه آگهی ها', '')) WHERE agency_name LIKE '%آگهی%' OR agency_name LIKE '%اگهی%';
-    UPDATE outreach_contacts SET agency_name = TRIM(REPLACE(REPLACE(REPLACE(REPLACE(agency_name, 'همهٔ آگهی‌ها', ''), 'همه آگهی‌ها', ''), 'همه اگهی ها', ''), 'همه آگهی ها', '')) WHERE agency_name LIKE '%آگهی%' OR agency_name LIKE '%اگهی%';
+    UPDATE discovered_leads SET agency_name = TRIM(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(agency_name, 'همهٔ آگهی‌ها', ''), 'همه آگهی‌ها', ''), 'همه اگهی ها', ''), 'همه آگهی ها', ''), 'همهٔ آگهی', ''), 'همه آگهی', ''), 'همه اگهی', '')) WHERE agency_name LIKE '%آگهی%' OR agency_name LIKE '%اگهی%';
+    UPDATE outreach_contacts SET agency_name = TRIM(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(agency_name, 'همهٔ آگهی‌ها', ''), 'همه آگهی‌ها', ''), 'همه اگهی ها', ''), 'همه آگهی ها', ''), 'همهٔ آگهی', ''), 'همه آگهی', ''), 'همه اگهی', '')) WHERE agency_name LIKE '%آگهی%' OR agency_name LIKE '%اگهی%';
   `);
 })();
 

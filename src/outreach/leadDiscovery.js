@@ -1089,7 +1089,7 @@ class LeadDiscoveryEngine {
 
     const cleanDivarAgencyName = (raw) =>
       String(raw || '')
-        .replace(/همهٔ?\s*[آا]گهی[\s\u200c]*ها[\s\S]*$/g, '')
+        .replace(/همهٔ?[\s\u200c]*[آا]گهی[\s\S]*$/g, '')
         .replace(/(?:پروفایل\s*مشاور\s*املاک|فعالیت\s*از|مشاهده\s*همه|تایید\s*هویت)[\s\S]*$/g, '')
         .replace(/[\s|،,]+$/, '')
         .trim();
