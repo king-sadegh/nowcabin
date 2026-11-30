@@ -1,6 +1,9 @@
+const crypto = require('crypto');
+const fs = require('fs');
+const path = require('path');
 const express = require('express');
 const config = require('../config');
-const { db } = require('../db');
+const { db, getSetting, setSetting } = require('../db');
 const { requireRole } = require('../auth');
 const { outreachManager } = require('../outreach/outreachManager');
 const { vlessTunnel } = require('../outreach/vlessTunnel');
@@ -8,6 +11,166 @@ const { leadDiscoveryEngine } = require('../outreach/leadDiscovery');
 const { evaluateAgentReply, renderCampaignTemplate } = require('../outreach/ruleEngine');
 
 const router = express.Router();
+
+function getOrCreateExtensionToken() {
+  let token = String(getSetting('outreach_extension_token', '') || '').trim();
+  if (!token) {
+    token = crypto.randomBytes(24).toString('hex');
+    setSetting('outreach_extension_token', token);
+  }
+  return token;
+}
+
+function crc32(buf) {
+  let crc = 0xffffffff;
+  for (let i = 0; i < buf.length; i++) {
+    crc ^= buf[i];
+    for (let j = 0; j < 8; j++) {
+      crc = (crc >>> 1) ^ (crc & 1 ? 0xedb88320 : 0);
+    }
+  }
+  return (crc ^ 0xffffffff) >>> 0;
+}
+
+function buildZipBuffer(dirPath, rootFolderName = 'nokabin-divar-extension') {
+  const files = fs
+    .readdirSync(dirPath)
+    .filter((f) => fs.statSync(path.join(dirPath, f)).isFile());
+  const localParts = [];
+  const centralParts = [];
+  let offset = 0;
+
+  for (const fileName of files) {
+    const data = fs.readFileSync(path.join(dirPath, fileName));
+    const nameBuf = Buffer.from(`${rootFolderName}/${fileName}`, 'utf8');
+    const crc = crc32(data);
+
+    const localHeader = Buffer.alloc(30);
+    localHeader.writeUInt32LE(0x04034b50, 0);
+    localHeader.writeUInt16LE(20, 4);
+    localHeader.writeUInt16LE(0x0800, 6);
+    localHeader.writeUInt16LE(0, 8);
+    localHeader.writeUInt16LE(0, 10);
+    localHeader.writeUInt16LE(0, 12);
+    localHeader.writeUInt32LE(crc, 14);
+    localHeader.writeUInt32LE(data.length, 18);
+    localHeader.writeUInt32LE(data.length, 22);
+    localHeader.writeUInt16LE(nameBuf.length, 26);
+    localHeader.writeUInt16LE(0, 28);
+
+    localParts.push(localHeader, nameBuf, data);
+
+    const centralHeader = Buffer.alloc(46);
+    centralHeader.writeUInt32LE(0x02014b50, 0);
+    centralHeader.writeUInt16LE(20, 4);
+    centralHeader.writeUInt16LE(20, 6);
+    centralHeader.writeUInt16LE(0x0800, 8);
+    centralHeader.writeUInt16LE(0, 10);
+    centralHeader.writeUInt16LE(0, 12);
+    centralHeader.writeUInt16LE(0, 14);
+    centralHeader.writeUInt32LE(crc, 16);
+    centralHeader.writeUInt32LE(data.length, 20);
+    centralHeader.writeUInt32LE(data.length, 24);
+    centralHeader.writeUInt16LE(nameBuf.length, 28);
+    centralHeader.writeUInt16LE(0, 30);
+    centralHeader.writeUInt16LE(0, 32);
+    centralHeader.writeUInt16LE(0, 34);
+    centralHeader.writeUInt16LE(0, 36);
+    centralHeader.writeUInt32LE(0, 38);
+    centralHeader.writeUInt32LE(offset, 42);
+
+    centralParts.push(centralHeader, nameBuf);
+    offset += localHeader.length + nameBuf.length + data.length;
+  }
+
+  const centralSize = centralParts.reduce((s, b) => s + b.length, 0);
+  const eocd = Buffer.alloc(22);
+  eocd.writeUInt32LE(0x06054b50, 0);
+  eocd.writeUInt16LE(0, 4);
+  eocd.writeUInt16LE(0, 6);
+  eocd.writeUInt16LE(files.length, 8);
+  eocd.writeUInt16LE(files.length, 10);
+  eocd.writeUInt32LE(centralSize, 12);
+  eocd.writeUInt32LE(offset, 16);
+  eocd.writeUInt16LE(0, 20);
+
+  return Buffer.concat([...localParts, ...centralParts, eocd]);
+}
+
+// Chrome Extension Capture Endpoint (authenticated via X-Extension-Token)
+router.post('/discovery/extension-capture', (req, res) => {
+  const token = String(req.get('x-extension-token') || req.body?.token || '').trim();
+  const expected = getOrCreateExtensionToken();
+  if (!token || token !== expected) {
+    return res.status(401).json({ error: 'توکن اکستنشن نامعتبر است. یک بار وارد پنل مدیریت سایت شوید.' });
+  }
+
+  const phone = config.normalizePhone(req.body?.phone || '');
+  if (!config.isValidIranMobile(phone)) {
+    return res.status(400).json({ error: 'شماره موبایل معتبر یافت نشد.' });
+  }
+  if (phone === config.ADMIN_PHONE) {
+    return res.json({ ok: true, skipped: true });
+  }
+
+  const listingUrl = String(req.body?.listingUrl || '').split('#')[0].split('?')[0].trim();
+  const leadId = Number(req.body?.leadId || 0);
+  const parsed = leadDiscoveryEngine._parseDivarPublicPostHtml(req.body?.bodyText || '', {
+    districtLabel: 'منطقه 1',
+    neighborhoodName: '',
+    postUrl: listingUrl,
+    overrideTitle: String(req.body?.listingTitle || '').trim(),
+    revealedPhone: phone,
+    descriptionText: String(req.body?.descriptionText || '').trim(),
+    metaRows: Array.isArray(req.body?.metaRows) ? req.body.metaRows : [],
+  });
+
+  const fullName = String(req.body?.fullName || parsed?.fullName || '').trim();
+  const agencyName = String(req.body?.agencyName || parsed?.agencyName || '').trim();
+  const listingTitle = String(req.body?.listingTitle || parsed?.listingTitle || '').trim();
+
+  // Match existing discovered_leads row by leadId or listing_url
+  let existingRow = leadId ? db.prepare('SELECT * FROM discovered_leads WHERE id = ?').get(leadId) : null;
+  if (!existingRow && listingUrl) {
+    existingRow = db.prepare('SELECT * FROM discovered_leads WHERE listing_url LIKE ?').get(`${listingUrl}%`);
+  }
+
+  const district = existingRow?.district || 'منطقه 1';
+  const neighborhood = existingRow?.neighborhood || '';
+
+  if (existingRow) {
+    db.prepare(`
+      UPDATE discovered_leads
+      SET phone = ?,
+          full_name = CASE WHEN ? != '' THEN ? ELSE full_name END,
+          agency_name = CASE WHEN ? != '' THEN ? ELSE agency_name END,
+          imported_to_outreach = 1,
+          updated_at = datetime('now')
+      WHERE id = ?
+    `).run(phone, fullName, fullName, agencyName, agencyName, existingRow.id);
+  }
+
+  leadDiscoveryEngine.upsertDiscoveredLead(
+    {
+      source: 'divar',
+      phone,
+      fullName,
+      agencyName,
+      district,
+      neighborhood,
+      listingTitle,
+      listingUrl,
+    },
+    { autoImportToOutreach: true }
+  );
+
+  res.json({
+    ok: true,
+    phone,
+    fullName: fullName || existingRow?.full_name || '',
+    agencyName: agencyName || existingRow?.agency_name || '',
+  });
+});
 
 router.use(requireRole('admin'));
 

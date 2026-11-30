@@ -67,7 +67,7 @@ class DivarSessionClient {
       for (const lockName of ['SingletonLock', 'SingletonCookie', 'SingletonSocket']) {
         const lockPath = path.join(DIVAR_PROFILE_DIR, lockName);
         try {
-          if (fs.existsSync(lockPath)) fs.rmSync(lockPath, { force: true });
+          fs.rmSync(lockPath, { force: true });
         } catch {}
       }
 

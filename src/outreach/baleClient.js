@@ -76,11 +76,11 @@ class BaleWebClient extends EventEmitter {
       this.lastError = '';
       fs.mkdirSync(this.profileDir, { recursive: true });
 
-      // Remove stale SingletonLock if container restarted uncleanly
+      // Remove stale SingletonLock/SingletonCookie/SingletonSocket (note: SingletonLock is a broken symlink so existsSync returns false!)
       for (const lockName of ['SingletonLock', 'SingletonCookie', 'SingletonSocket']) {
         const lockPath = path.join(this.profileDir, lockName);
         try {
-          if (fs.existsSync(lockPath)) fs.rmSync(lockPath, { force: true });
+          fs.rmSync(lockPath, { force: true });
         } catch {}
       }
 
