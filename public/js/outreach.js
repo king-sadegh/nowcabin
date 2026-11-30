@@ -1874,6 +1874,16 @@
       });
     });
 
+    // Auto-poll while Divar browser is launching
+    if (dv.status === 'launching') {
+      setTimeout(async () => {
+        if (activeSubTab !== 'discovery' || !document.getElementById('divarStartBtn')) return;
+        try {
+          await renderDiscoverySubTab(subContainer, rootContainer);
+        } catch {}
+      }, 3000);
+    }
+
     // In-place silent progress update while discovery job is running (no page jump!)
     if (isRunning) {
       window._discoveryPollTimer = setInterval(async () => {

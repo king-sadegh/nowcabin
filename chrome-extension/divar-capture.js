@@ -76,13 +76,24 @@
       }
     }
 
+    let cleanBodyText = '';
+    try {
+      const clone = document.body.cloneNode(true);
+      clone
+        .querySelectorAll('.kt-statement, .expandable-box, [role="tooltip"], [class*="copyRow"]')
+        .forEach((el) => el.remove());
+      cleanBodyText = (clone.innerText || '').slice(0, 12000);
+    } catch {
+      cleanBodyText = (document.body?.innerText || '').slice(0, 12000);
+    }
+
     return {
       leadId: extractLeadIdFromHash(),
       listingUrl: `${window.location.origin}${window.location.pathname}`,
       listingTitle: title,
       descriptionText,
       metaRows,
-      bodyText: (document.body?.innerText || '').slice(0, 12000),
+      bodyText: cleanBodyText,
     };
   }
 

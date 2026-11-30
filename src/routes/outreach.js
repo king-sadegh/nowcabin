@@ -768,8 +768,16 @@ router.get('/discovery/export.csv', (_req, res) => {
 
 // 14. Divar Authenticated Browser Session (login with user's phone + OTP to reveal contact numbers)
 router.post('/discovery/divar/start', async (_req, res) => {
-  const state = await divarSession.start();
-  res.json({ ok: true, divarSession: state });
+  try {
+    const startPromise = divarSession.start();
+    const state = await Promise.race([
+      startPromise,
+      new Promise((resolve) => setTimeout(() => resolve(divarSession.getState()), 4000)),
+    ]);
+    res.json({ ok: true, divarSession: state });
+  } catch (err) {
+    res.status(500).json({ error: err.message || 'خطا در راه‌اندازی مرورگر دیوار' });
+  }
 });
 
 router.post('/discovery/divar/screenshot', async (_req, res) => {

@@ -291,6 +291,10 @@ db.exec(`
   if (!omCols.includes('account_id')) {
     db.exec("ALTER TABLE outreach_messages ADD COLUMN account_id TEXT NOT NULL DEFAULT '';");
   }
+  db.exec(`
+    UPDATE discovered_leads SET full_name = '' WHERE full_name IN ('درخواست بیعانه', 'کپی شد') OR full_name LIKE '%درخواست بیعانه%' OR full_name LIKE '%کلاهبرداری%';
+    UPDATE outreach_contacts SET full_name = '' WHERE full_name IN ('درخواست بیعانه', 'کپی شد') OR full_name LIKE '%درخواست بیعانه%' OR full_name LIKE '%کلاهبرداری%';
+  `);
 })();
 
 function getSetting(key, fallback) {

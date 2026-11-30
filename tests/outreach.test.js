@@ -140,6 +140,12 @@ async function runTests() {
     extractAgentNameFromDivarText('مشاور املاک | فعالیت از تیر ۱۴۰۳\nمشاور تخصصی منطقه نیاوران'),
     ''
   );
+  assert.equal(
+    extractAgentNameFromDivarText(
+      'شمارهٔ موبایل\n۰۹۹۱۴۶۴۷۳۰۵\nکپی شد!\nدرخواست بیعانه، از نشانه‌های کلاهبرداری\nبرای هر نوع پرداخت (بیعانه یا کل مبلغ)، از «پرداخت امن» استفاده کنید.'
+    ),
+    ''
+  );
 
   // 9. Test _parseDivarPublicPostHtml & Enrichment of Existing Contact in outreach_contacts
   const divarTestPhone = '09351998877';

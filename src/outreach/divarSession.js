@@ -47,6 +47,7 @@ class DivarSessionClient {
     return {
       status: this.status,
       loggedPhone: this.loggedPhone,
+      connectedPhone: this.loggedPhone,
       lastScreenshotDataUrl: this.lastScreenshotDataUrl,
       lastError: this.lastError,
       contactsRevealedToday: this.contactsRevealedToday,
@@ -59,50 +60,60 @@ class DivarSessionClient {
       return this.getState();
     }
 
-    try {
-      this.status = 'launching';
-      this.lastError = '';
-      fs.mkdirSync(DIVAR_PROFILE_DIR, { recursive: true });
-
-      for (const lockName of ['SingletonLock', 'SingletonCookie', 'SingletonSocket']) {
-        const lockPath = path.join(DIVAR_PROFILE_DIR, lockName);
-        try {
-          fs.rmSync(lockPath, { force: true });
-        } catch {}
-      }
-
-      this.context = await chromium.launchPersistentContext(DIVAR_PROFILE_DIR, {
-        headless: true,
-        executablePath: detectChromiumExecutable(),
-        viewport: { width: 1280, height: 840 },
-        locale: 'fa-IR',
-        timezoneId: 'Asia/Tehran',
-        args: [
-          '--no-sandbox',
-          '--disable-setuid-sandbox',
-          '--disable-dev-shm-usage',
-          '--disable-gpu',
-        ],
-      });
-
-      this.context.on('close', () => {
-        this.context = null;
-        this.page = null;
-        this.status = 'disconnected';
-      });
-
-      const pages = this.context.pages();
-      this.page = pages.length > 0 ? pages[0] : await this.context.newPage();
-
-      await this.page.goto(DIVAR_URL, { waitUntil: 'domcontentloaded', timeout: 40000 });
-      await this.page.waitForTimeout(2500);
-      await this.refreshStatusAndScreenshot();
-    } catch (err) {
-      this.status = 'error';
-      this.lastError = err.message || 'خطا در راه‌اندازی مرورگر دیوار';
+    if (this._startPromise) {
+      return this._startPromise;
     }
 
-    return this.getState();
+    this._startPromise = (async () => {
+      try {
+        this.status = 'launching';
+        this.lastError = '';
+        fs.mkdirSync(DIVAR_PROFILE_DIR, { recursive: true });
+
+        for (const lockName of ['SingletonLock', 'SingletonCookie', 'SingletonSocket']) {
+          const lockPath = path.join(DIVAR_PROFILE_DIR, lockName);
+          try {
+            fs.rmSync(lockPath, { force: true });
+          } catch {}
+        }
+
+        this.context = await chromium.launchPersistentContext(DIVAR_PROFILE_DIR, {
+          headless: true,
+          executablePath: detectChromiumExecutable(),
+          viewport: { width: 1280, height: 840 },
+          locale: 'fa-IR',
+          timezoneId: 'Asia/Tehran',
+          args: [
+            '--no-sandbox',
+            '--disable-setuid-sandbox',
+            '--disable-dev-shm-usage',
+            '--disable-gpu',
+          ],
+        });
+
+        this.context.on('close', () => {
+          this.context = null;
+          this.page = null;
+          this.status = 'disconnected';
+        });
+
+        const pages = this.context.pages();
+        this.page = pages.length > 0 ? pages[0] : await this.context.newPage();
+
+        await this.page.goto(DIVAR_URL, { waitUntil: 'domcontentloaded', timeout: 30000 });
+        await this.page.waitForTimeout(2000);
+        await this.refreshStatusAndScreenshot();
+      } catch (err) {
+        this.status = 'error';
+        this.lastError = err.message || 'خطا در راه‌اندازی مرورگر دیوار';
+      } finally {
+        this._startPromise = null;
+      }
+
+      return this.getState();
+    })();
+
+    return this._startPromise;
   }
 
   async logout() {
