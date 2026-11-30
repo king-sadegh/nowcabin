@@ -1,0 +1,34 @@
+{
+  "manifest_version": 3,
+  "name": "نوکابین - تکمیل خودکار مشاورین دیوار",
+  "version": "1.0.0",
+  "description": "هنگام کلیک روی دکمه اطلاعات تماس در آگهی دیوار، شماره و نام مشاور را خودکار در پنل نوکابین ذخیره می‌کند.",
+  "permissions": ["storage"],
+  "host_permissions": [
+    "https://nowcabin.ir/*",
+    "https://divar.ir/*",
+    "http://localhost:3000/*"
+  ],
+  "background": {
+    "service_worker": "background.js"
+  },
+  "content_scripts": [
+    {
+      "matches": [
+        "https://nowcabin.ir/*",
+        "http://localhost:3000/*"
+      ],
+      "js": ["panel-sync.js"],
+      "run_at": "document_idle"
+    },
+    {
+      "matches": ["https://divar.ir/v/*"],
+      "js": ["divar-capture.js"],
+      "run_at": "document_idle"
+    }
+  ],
+  "action": {
+    "default_popup": "popup.html",
+    "default_title": "نوکابین - دیوار"
+  }
+}

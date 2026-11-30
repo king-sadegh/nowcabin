@@ -1393,6 +1393,24 @@
     const isRunning = latestJob && latestJob.status === 'running';
     const dv = divarSession || { status: 'disconnected', contactsRevealedToday: 0 };
 
+    const dvBadgeColor =
+      dv.status === 'logged_in'
+        ? 'background:#dcfce7; color:#166534;'
+        : dv.status === 'otp_required' || dv.status === 'phone_required'
+        ? 'background:#fef9c3; color:#854d0e;'
+        : 'background:#fee2e2; color:#991b1b;';
+
+    const dvStatusLabel =
+      dv.status === 'logged_in'
+        ? `متصل به دیوار (${escapeHtml(dv.connectedPhone || 'حساب کاربری')})`
+        : dv.status === 'otp_required'
+        ? 'منتظر کد تایید دیوار'
+        : dv.status === 'phone_required'
+        ? 'منتظر ورود شماره دیوار'
+        : dv.status === 'launching'
+        ? 'در حال باز کردن مرورگر...'
+        : 'قطع';
+
     subContainer.innerHTML = `
       <!-- KPI Summary -->
       <div class="kpi-grid" style="margin-bottom: 16px;">
@@ -1411,6 +1429,67 @@
         <div class="kpi-card" style="border-right:4px solid #0284c7;">
           <small>انتقال‌یافته به صف بله/واتس‌اپ</small>
           <strong>${toPersianDigits(stats.importedCount)} نفر</strong>
+        </div>
+      </div>
+
+      <!-- Divar Login Session + Chrome Extension Card -->
+      <div class="form-section-grid" style="margin-bottom: 18px;">
+        <div class="card" style="border-top: 3px solid #dc2626;">
+          <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; margin-bottom:8px;">
+            <h2 style="font-size:1.1rem; font-weight:900;">
+              🔐 ورود به حساب دیوار با شماره شما (جهت مشاهده شماره تماس آگهی‌ها)
+            </h2>
+            <span class="tag" style="${dvBadgeColor} font-size:0.74rem;">${dvStatusLabel}</span>
+          </div>
+          <p style="font-size:0.82rem; color:var(--text-secondary); margin-bottom:10px;">
+            دیوار برای نمایش دکمه <strong>«اطلاعات تماس»</strong> نیاز به ورود با شماره موبایل دارد. شماره خود را وارد کنید و کد تایید پیامکی دیوار را ثبت نمایید (مشاهده تماس امروز: <strong>${toPersianDigits(dv.contactsRevealedToday || 0)}</strong> از ۴۰).
+          </p>
+          <div style="display:flex; flex-wrap:wrap; gap:6px; margin-bottom:10px;">
+            <button type="button" class="btn btn-primary btn-sm" id="divarStartBtn">🚀 روشن کردن مرورگر دیوار</button>
+            <button type="button" class="btn btn-outline btn-sm" id="divarShotBtn">📸 تصویر لحظه‌ای دیوار</button>
+            <button type="button" class="btn btn-danger btn-sm" id="divarLogoutBtn">خروج از حساب دیوار</button>
+          </div>
+          <div style="display:grid; grid-template-columns: 1fr 1fr; gap:8px; margin-bottom:10px;">
+            <form id="divarPhoneForm" style="display:flex; gap:6px;">
+              <input type="tel" id="divarPhoneInput" class="ltr" value="${escapeHtml(dv.connectedPhone || '09365603574')}" placeholder="شماره دیوار: 09..." style="flex:1; padding:7px; border:1px solid var(--border-medium); border-radius:8px; min-width:0;" />
+              <button type="submit" class="btn btn-outline btn-sm">ارسال کد</button>
+            </form>
+            <form id="divarOtpForm" style="display:flex; gap:6px;">
+              <input type="text" id="divarOtpInput" class="ltr" placeholder="کد تایید دیوار..." style="flex:1; padding:7px; border:1px solid var(--border-medium); border-radius:8px; min-width:0;" />
+              <button type="submit" class="btn btn-gold btn-sm">ثبت کد تایید</button>
+            </form>
+          </div>
+          <div style="padding:10px; border:1px solid var(--border-medium); border-radius:10px; background:var(--bg-canvas); text-align:center;">
+            ${dv.lastError ? `<div style="color:var(--accent-danger); font-size:0.78rem; margin-bottom:6px;">${escapeHtml(dv.lastError)}</div>` : ''}
+            ${
+              dv.lastScreenshotDataUrl
+                ? `<img src="${dv.lastScreenshotDataUrl}" id="divarLiveShotImg" alt="Divar Browser" style="width:100%; max-height:220px; object-fit:contain; border-radius:8px; border:1px solid var(--border-medium); cursor:crosshair;" title="برای کلیک روی صفحه دیوار، روی تصویر کلیک کنید" />`
+                : `<div style="font-size:0.8rem; color:var(--text-muted); padding:14px;">برای ورود به حساب دیوار روی «روشن کردن مرورگر دیوار» کلیک کنید.</div>`
+            }
+          </div>
+        </div>
+
+        <div class="card" style="border-top: 3px solid #16a34a;">
+          <h2 style="font-size:1.1rem; font-weight:900; margin-bottom:8px;">
+            🧩 اکستنشن کروم «نوکابین» (تکمیل خودکار شماره از صفحه دیوار)
+          </h2>
+          <p style="font-size:0.83rem; color:var(--text-secondary); line-height:1.75; margin-bottom:10px;">
+            اگر دیوار در سرور کد امنیتی نشان داد، کافیست از جدول پایین روی <strong>«مشاهده منبع ↗»</strong> کلیک کنید و در مرورگر خودتان دکمه <strong>«اطلاعات تماس»</strong> را بزنید؛ اکستنشن کروم به‌صورت خودکار <strong>شماره موبایل، نام مشاور و نام املاک</strong> را به سایت می‌فرستد و در صف ارسال ذخیره می‌کند.
+          </p>
+          <ol style="font-size:0.8rem; color:var(--text-secondary); line-height:1.85; padding-right:18px; margin-bottom:12px;">
+            <li>فایل اکستنشن را دانلود و از حالت ZIP خارج (Extract) کنید.</li>
+            <li>در مرورگر کروم به آدرس <code class="ltr">chrome://extensions</code> بروید و گزینه <strong>Developer mode</strong> را روشن کنید.</li>
+            <li>روی <strong>Load unpacked</strong> بزنید و پوشه استخراج‌شده را انتخاب کنید.</li>
+            <li>یک‌بار صفحه پنل سایت را رفرش کنید تا توکن اتصال خودکار ذخیره شود؛ تمام!</li>
+          </ol>
+          <div style="display:flex; flex-wrap:wrap; gap:8px; align-items:center;">
+            <a href="/api/outreach/discovery/extension.zip" class="btn btn-primary btn-sm" download="nokabin-divar-extension.zip">
+              📥 دانلود اکستنشن کروم (ZIP)
+            </a>
+            <span id="extSyncBadge" class="tag olive" style="font-size:0.75rem;">
+              وضعیت همگام‌سازی: آماده اتصال به کروم
+            </span>
+          </div>
         </div>
       </div>
 
@@ -1582,7 +1661,9 @@
                           <button type="button" class="btn btn-primary btn-sm save-disc-lead-btn">ذخیره در صف</button>
                           ${
                             r.listing_url
-                              ? `<a href="${escapeHtml(r.listing_url)}" target="_blank" class="btn btn-outline btn-sm" title="${escapeHtml(r.listing_title || '')}">مشاهده منبع ↗</a>`
+                              ? `<a href="${escapeHtml(
+                                  r.listing_url.split('#')[0] + '#nokabin_lead=' + r.id
+                                )}" target="_blank" class="btn btn-outline btn-sm" title="${escapeHtml(r.listing_title || '')}">مشاهده منبع ↗</a>`
                               : ''
                           }
                         </div>
@@ -1597,6 +1678,97 @@
         </div>
       </div>
     `;
+
+    if (data.extensionToken) {
+      try {
+        localStorage.setItem('nokabin_ext_token', data.extensionToken);
+        window.postMessage({ type: 'NOKABIN_EXT_SYNC', token: data.extensionToken, origin: window.location.origin }, '*');
+      } catch {}
+    }
+
+    document.getElementById('divarStartBtn')?.addEventListener('click', async () => {
+      try {
+        showToast('در حال راه‌اندازی مرورگر دیوار...', 'info');
+        await apiFetch('/api/outreach/discovery/divar/start', { method: 'POST' });
+        await renderDiscoverySubTab(subContainer, rootContainer);
+      } catch (err) {
+        showToast(err.message, 'error');
+      }
+    });
+
+    document.getElementById('divarShotBtn')?.addEventListener('click', async () => {
+      try {
+        await apiFetch('/api/outreach/discovery/divar/screenshot', { method: 'POST' });
+        await renderDiscoverySubTab(subContainer, rootContainer);
+      } catch (err) {
+        showToast(err.message, 'error');
+      }
+    });
+
+    document.getElementById('divarLogoutBtn')?.addEventListener('click', async () => {
+      try {
+        await apiFetch('/api/outreach/discovery/divar/logout', { method: 'POST' });
+        showToast('نشست دیوار بسته شد.', 'info');
+        await renderDiscoverySubTab(subContainer, rootContainer);
+      } catch (err) {
+        showToast(err.message, 'error');
+      }
+    });
+
+    document.getElementById('divarPhoneForm')?.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const phone = document.getElementById('divarPhoneInput').value.trim();
+      if (!phone) return;
+      try {
+        showToast('در حال ارسال شماره به دیوار...', 'info');
+        const res = await apiFetch('/api/outreach/discovery/divar/login-phone', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ phone }),
+        });
+        showToast(res.message || 'کد تایید ارسال شد.', 'success');
+        await renderDiscoverySubTab(subContainer, rootContainer);
+      } catch (err) {
+        showToast(err.message, 'error');
+      }
+    });
+
+    document.getElementById('divarOtpForm')?.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const code = document.getElementById('divarOtpInput').value.trim();
+      if (!code) return;
+      try {
+        showToast('در حال ثبت کد تایید دیوار...', 'info');
+        const res = await apiFetch('/api/outreach/discovery/divar/login-otp', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ code }),
+        });
+        showToast(res.message || 'ورود به دیوار انجام شد.', 'success');
+        await renderDiscoverySubTab(subContainer, rootContainer);
+      } catch (err) {
+        showToast(err.message, 'error');
+      }
+    });
+
+    const dvShot = document.getElementById('divarLiveShotImg');
+    if (dvShot) {
+      dvShot.addEventListener('click', async (e) => {
+        const rect = dvShot.getBoundingClientRect();
+        const x = Math.round(((e.clientX - rect.left) * 1280) / rect.width);
+        const y = Math.round(((e.clientY - rect.top) * 820) / rect.height);
+        try {
+          await apiFetch('/api/outreach/discovery/divar/interact', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ action: 'click', x, y }),
+          });
+          await renderDiscoverySubTab(subContainer, rootContainer);
+        } catch (err) {
+          showToast(err.message, 'error');
+        }
+      });
+    }
 
     subContainer.querySelectorAll('input[name="discDistrict"]').forEach((cb) => {
       cb.addEventListener('change', () => {

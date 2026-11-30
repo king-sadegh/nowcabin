@@ -483,7 +483,20 @@ router.get('/discovery/overview', (req, res) => {
     search: String(req.query.search || '').trim(),
     limit: Number(req.query.limit) || 150,
   });
+  data.extensionToken = getOrCreateExtensionToken();
   res.json(data);
+});
+
+router.get('/discovery/extension.zip', (_req, res) => {
+  try {
+    const extDir = path.join(config.ROOT_DIR || path.resolve(__dirname, '../..'), 'chrome-extension');
+    const zipBuf = buildZipBuffer(extDir, 'nokabin-divar-extension');
+    res.setHeader('Content-Type', 'application/zip');
+    res.setHeader('Content-Disposition', 'attachment; filename="nokabin-divar-extension.zip"');
+    res.send(zipBuf);
+  } catch (err) {
+    res.status(500).json({ error: err.message || 'خطا در ساخت فایل اکستنشن' });
+  }
 });
 
 router.post('/discovery/start', (req, res) => {
