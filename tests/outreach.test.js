@@ -128,6 +128,10 @@ async function runTests() {
     }),
     'امیرحسین شریفی'
   );
+  assert.equal(
+    extractAgentNameFromDivarText('بهاری\nمشاور املاک | فعالیت از اردیبهشت ۱۴۰۵'),
+    'بهاری'
+  );
 
   // Reject false positives (property features, Divar generic badges, neighborhood names)
   assert.equal(

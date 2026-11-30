@@ -139,6 +139,13 @@
     const descriptionText = descEls.map((e) => (e.innerText || '').trim()).filter(Boolean).join('\n');
 
     const metaRows = [];
+    for (const pt of document.querySelectorAll('.kt-page-title')) {
+      const sub = (pt.querySelector('.kt-page-title__subtitle')?.innerText || '').trim();
+      const ttl = (pt.querySelector('.kt-page-title__title')?.innerText || '').trim();
+      if (ttl && /مشاور\s*املاک|فعالیت\s*از/.test(sub)) {
+        metaRows.push({ label: 'مشاور', value: ttl });
+      }
+    }
     for (const row of document.querySelectorAll('.kt-base-row, .kt-unexpandable-row')) {
       const labelEl = row.querySelector('.kt-base-row__title, .kt-unexpandable-row__title') || row.firstElementChild;
       const valueEl =

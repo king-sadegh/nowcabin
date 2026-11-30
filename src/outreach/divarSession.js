@@ -491,6 +491,13 @@ class DivarSessionClient {
         }
 
         const metaRows = [];
+        for (const pt of document.querySelectorAll('.kt-page-title')) {
+          const sub = (pt.querySelector('.kt-page-title__subtitle')?.innerText || '').trim();
+          const ttl = (pt.querySelector('.kt-page-title__title')?.innerText || '').trim();
+          if (ttl && /مشاور\s*املاک|فعالیت\s*از/.test(sub)) {
+            metaRows.push({ label: 'مشاور', value: ttl });
+          }
+        }
         const rowEls = Array.from(
           document.querySelectorAll('.kt-base-row, .kt-unexpandable-row')
         );

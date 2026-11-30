@@ -563,6 +563,15 @@ function extractAgentNameFromDivarText(rawText, { metaRows = [], descriptionText
       .replace(/ي/g, 'ی')
       .replace(/ك/g, 'ک');
 
+    // Divar agent card text pattern: "<Agent Name>\nمشاور املاک | فعالیت از ..."
+    const divarCardMatch = normalizedBlock.match(
+      /(?:^|\n)[ \t]*([^\n|]{2,32})[ \t]*\n+[ \t]*مشاور\s*املاک\s*\|\s*فعالیت\s*از/
+    );
+    if (divarCardMatch && divarCardMatch[1]) {
+      const cleaned = cleanAndValidatePersianAgentName(divarCardMatch[1]);
+      if (cleaned) return cleaned;
+    }
+
     // Group A: Role / polite closing + explicit separator (: - – — / | 👈 ⬅) + Name
     const explicitSepPatterns = [
       /(?:مشاور|کارشناس|ارادتمند|امین\s+و\s+مشاور|همراه\s+شما|پاسخگوی\s+شما)[^\n:|\-–—/👈⬅]{0,38}[:|\-–—/👈⬅]+\s*([^\n]{2,45})/g,
