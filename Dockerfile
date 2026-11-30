@@ -19,16 +19,12 @@ RUN set -e; \
     apt-get $APT_OPTS install -y --no-install-recommends chromium && \
     rm -rf /var/lib/apt/lists/*
 
-# Layer 3: Xray-core for direct vless:// WhatsApp proxy support
+# Layer 3: Xray-core for direct vless:// WhatsApp proxy support (uses Node fetch + Python zipfile, no apt-get needed)
 RUN set -e; \
-    APT_OPTS="-o Acquire::ForceIPv4=true -o Acquire::http::Timeout=15 -o Acquire::Retries=2"; \
-    apt-get $APT_OPTS update && \
-    apt-get $APT_OPTS install -y --no-install-recommends curl unzip ca-certificates && \
-    rm -rf /var/lib/apt/lists/* && \
     ARCH=$(uname -m); \
-    if [ "$ARCH" = "aarch64" ] || [ "$ARCH" = "arm64" ]; then XRAY_FILE="Xray-linux-arm64-v8a.zip"; else XRAY_FILE="Xray-linux-64.zip"; fi; \
-    curl -fL --retry 3 --connect-timeout 20 -o /tmp/xray.zip "https://github.com/XTLS/Xray-core/releases/latest/download/${XRAY_FILE}" && \
-    unzip -o /tmp/xray.zip xray -d /usr/local/bin && \
+    if [ "$ARCH" = "aarch64" ] || [ "$ARCH" = "arm64" ]; then export XRAY_FILE="Xray-linux-arm64-v8a.zip"; else export XRAY_FILE="Xray-linux-64.zip"; fi; \
+    node -e "fetch('https://github.com/XTLS/Xray-core/releases/latest/download/' + process.env.XRAY_FILE, {signal:AbortSignal.timeout(60000)}).then(r=>{if(!r.ok)throw new Error('HTTP '+r.status);return r.arrayBuffer()}).then(b=>require('fs').writeFileSync('/tmp/xray.zip',Buffer.from(b)))" && \
+    python3 -c "import zipfile; z=zipfile.ZipFile('/tmp/xray.zip'); z.extract('xray','/usr/local/bin'); z.close()" && \
     chmod +x /usr/local/bin/xray && \
     rm -f /tmp/xray.zip && \
     xray version
