@@ -247,14 +247,14 @@ class DivarSessionClient {
         await this.page.waitForTimeout(1000);
       }
 
-      // Find mobile input inside Divar login modal (avoiding top search bar)
+      // Find visible mobile input inside Divar login modal (ignoring any hidden search/filter inputs)
       const phoneInput = this.page
         .locator(
-          '[role="dialog"] input, .kt-modal input, input[type="tel"], input[name*="mobile" i], input[placeholder*="۰۹۱۲"], input[placeholder*="0912"], input[placeholder*="موبایل"], input[placeholder*="شماره"]'
+          'input[placeholder*="۰۹۱۲"]:visible, input[placeholder*="0912"]:visible, input[type="tel"]:visible, input[name*="mobile" i]:visible, [role="dialog"] input:not([placeholder*="جستجو"]):visible, .kt-modal input:not([placeholder*="جستجو"]):visible'
         )
         .first();
 
-      await phoneInput.waitFor({ state: 'visible', timeout: 8000 });
+      await phoneInput.waitFor({ state: 'visible', timeout: 10000 });
       await phoneInput.click();
       await phoneInput.fill('');
       await phoneInput.type(norm, { delay: 45 });
@@ -262,7 +262,10 @@ class DivarSessionClient {
 
       // Click "بعدی" (or تایید / ادامه / ورود) inside the login modal
       await this.page.evaluate(() => {
-        const scope = document.querySelector('[role="dialog"], .kt-modal') || document;
+        const dialogs = Array.from(document.querySelectorAll('[role="dialog"], .kt-modal')).filter(
+          (el) => el.getBoundingClientRect().height > 50
+        );
+        const scope = dialogs[dialogs.length - 1] || document;
         const btns = Array.from(scope.querySelectorAll('button[type="submit"], button'));
         const confirmBtn = btns.find((b) =>
           /بعدی|تأیید|تایید|ادامه|ارسال کد|ورود/i.test((b.innerText || '').trim())
@@ -312,7 +315,7 @@ class DivarSessionClient {
 
       const otpInput = this.page
         .locator(
-          '[role="dialog"] input, .kt-modal input, input[autocomplete="one-time-code"], input[type="tel"], input[type="number"]'
+          'input[autocomplete="one-time-code"]:visible, [role="dialog"] input:not([placeholder*="جستجو"]):visible, .kt-modal input:not([placeholder*="جستجو"]):visible, input[type="tel"]:visible, input[type="number"]:visible'
         )
         .first();
 
@@ -326,7 +329,10 @@ class DivarSessionClient {
 
       await this.page.waitForTimeout(500);
       await this.page.evaluate(() => {
-        const scope = document.querySelector('[role="dialog"], .kt-modal') || document;
+        const dialogs = Array.from(document.querySelectorAll('[role="dialog"], .kt-modal')).filter(
+          (el) => el.getBoundingClientRect().height > 50
+        );
+        const scope = dialogs[dialogs.length - 1] || document;
         const btns = Array.from(scope.querySelectorAll('button[type="submit"], button'));
         const confirmBtn = btns.find((b) =>
           /ورود|بعدی|تأیید|تایید|ثبت|ادامه/i.test((b.innerText || '').trim())
