@@ -247,22 +247,26 @@ class DivarSessionClient {
         await this.page.waitForTimeout(1000);
       }
 
-      // Find mobile input in Divar login modal
+      // Find mobile input inside Divar login modal (avoiding top search bar)
       const phoneInput = this.page
-        .locator('input[type="tel"], input[name*="mobile" i], input[placeholder*="موبایل"], input[placeholder*="شماره"]')
+        .locator(
+          '[role="dialog"] input, .kt-modal input, input[type="tel"], input[name*="mobile" i], input[placeholder*="۰۹۱۲"], input[placeholder*="0912"], input[placeholder*="موبایل"], input[placeholder*="شماره"]'
+        )
         .first();
 
       await phoneInput.waitFor({ state: 'visible', timeout: 8000 });
       await phoneInput.click();
-      await this.page.keyboard.press('Control+A').catch(() => {});
-      await this.page.keyboard.press('Backspace').catch(() => {});
+      await phoneInput.fill('');
       await phoneInput.type(norm, { delay: 45 });
       await this.page.waitForTimeout(500);
 
-      // Submit phone if Divar doesn't auto-submit on 11 digits
+      // Click "بعدی" (or تایید / ادامه / ورود) inside the login modal
       await this.page.evaluate(() => {
-        const btns = Array.from(document.querySelectorAll('button[type="submit"], button'));
-        const confirmBtn = btns.find((b) => /تأیید|تایید|ادامه|ارسال کد|ورود/i.test((b.innerText || '').trim()));
+        const scope = document.querySelector('[role="dialog"], .kt-modal') || document;
+        const btns = Array.from(scope.querySelectorAll('button[type="submit"], button'));
+        const confirmBtn = btns.find((b) =>
+          /بعدی|تأیید|تایید|ادامه|ارسال کد|ورود/i.test((b.innerText || '').trim())
+        );
         if (confirmBtn) confirmBtn.click();
       });
       await this.page.keyboard.press('Enter').catch(() => {});
@@ -283,16 +287,34 @@ class DivarSessionClient {
     if (!this.page || this.page.isClosed()) {
       throw new Error('مرورگر دیوار باز نیست.');
     }
-    const cleanCode = String(code || '').replace(/\D/g, '').trim();
+    const cleanCode = String(code || '')
+      .replace(/[۰-۹]/g, (d) => String('۰۱۲۳۴۵۶۷۸۹'.indexOf(d)))
+      .replace(/[٠-٩]/g, (d) => String('٠١٢٣٤٥٦٧٨٩'.indexOf(d)))
+      .replace(/\D/g, '')
+      .trim();
     if (cleanCode.length < 4) {
       throw new Error('کد تایید معتبر وارد کنید.');
     }
 
     this.busy = true;
     try {
+      const isStillPhonePrompt = await this.page.evaluate(() => {
+        const txt = document.body?.innerText || '';
+        return (
+          txt.includes('شمارهٔ موبایل خود را وارد کنید') ||
+          txt.includes('شماره موبایل خود را وارد کنید')
+        );
+      });
+      if (isStillPhonePrompt) {
+        await this.refreshStatusAndScreenshot();
+        throw new Error('دیوار هنوز در مرحله ورود شماره است؛ ابتدا دکمه «ارسال کد» را بزنید تا کادر کد تایید باز شود.');
+      }
+
       const otpInput = this.page
-        .locator('input[autocomplete="one-time-code"], input[type="tel"], input[type="number"], input[type="text"]')
-        .last();
+        .locator(
+          '[role="dialog"] input, .kt-modal input, input[autocomplete="one-time-code"], input[type="tel"], input[type="number"]'
+        )
+        .first();
 
       if ((await otpInput.count()) > 0 && (await otpInput.isVisible().catch(() => false))) {
         await otpInput.click();
@@ -304,8 +326,11 @@ class DivarSessionClient {
 
       await this.page.waitForTimeout(500);
       await this.page.evaluate(() => {
-        const btns = Array.from(document.querySelectorAll('button[type="submit"], button'));
-        const confirmBtn = btns.find((b) => /ورود|تأیید|تایید|ثبت/i.test((b.innerText || '').trim()));
+        const scope = document.querySelector('[role="dialog"], .kt-modal') || document;
+        const btns = Array.from(scope.querySelectorAll('button[type="submit"], button'));
+        const confirmBtn = btns.find((b) =>
+          /ورود|بعدی|تأیید|تایید|ثبت|ادامه/i.test((b.innerText || '').trim())
+        );
         if (confirmBtn) confirmBtn.click();
       });
       await this.page.keyboard.press('Enter').catch(() => {});
