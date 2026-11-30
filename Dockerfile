@@ -4,21 +4,24 @@ WORKDIR /app
 
 # Layer 1: Lightweight Python CV dependencies (cached separately)
 RUN set -e; \
-    APT_OPTS="-o Acquire::ForceIPv4=true -o Acquire::http::Timeout=20 -o Acquire::Retries=3"; \
+    if node -e "fetch('http://mirror.arvancloud.ir/debian/', {signal:AbortSignal.timeout(4000)}).then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"; then \
+      find /etc/apt -type f \( -name "*.list" -o -name "*.sources" \) -exec sed -i 's|http://deb.debian.org/debian|http://mirror.arvancloud.ir/debian|g; s|http://security.debian.org/debian-security|http://mirror.arvancloud.ir/debian-security|g' {} + 2>/dev/null || true; \
+    fi; \
+    APT_OPTS="-o Acquire::ForceIPv4=true -o Acquire::http::Timeout=15 -o Acquire::Retries=2"; \
     apt-get $APT_OPTS update && \
     apt-get $APT_OPTS install -y --no-install-recommends python3 python3-numpy python3-pil && \
     rm -rf /var/lib/apt/lists/*
 
 # Layer 2: Chromium headless WebGL runtime (cached separately so code pushes stay <20s)
 RUN set -e; \
-    APT_OPTS="-o Acquire::ForceIPv4=true -o Acquire::http::Timeout=30 -o Acquire::Retries=5"; \
+    APT_OPTS="-o Acquire::ForceIPv4=true -o Acquire::http::Timeout=15 -o Acquire::Retries=2"; \
     apt-get $APT_OPTS update && \
     apt-get $APT_OPTS install -y --no-install-recommends chromium && \
     rm -rf /var/lib/apt/lists/*
 
 # Layer 3: Xray-core for direct vless:// WhatsApp proxy support
 RUN set -e; \
-    APT_OPTS="-o Acquire::ForceIPv4=true -o Acquire::http::Timeout=30 -o Acquire::Retries=5"; \
+    APT_OPTS="-o Acquire::ForceIPv4=true -o Acquire::http::Timeout=15 -o Acquire::Retries=2"; \
     apt-get $APT_OPTS update && \
     apt-get $APT_OPTS install -y --no-install-recommends curl unzip ca-certificates && \
     rm -rf /var/lib/apt/lists/* && \

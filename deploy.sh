@@ -61,9 +61,8 @@ grep -q "^PUBLIC_BASE_URL=" .env && sed -i "s|^PUBLIC_BASE_URL=.*localhost.*|PUB
 
 mkdir -p data uploads
 
-# 4. Free disk space from old dangling images/containers (>72h) while keeping recent build cache
+# 4. Clean up stopped containers only (keep image build cache intact so Chromium layer never rebuilds)
 docker container prune -f >/dev/null 2>&1 || true
-docker image prune -f --filter "until=72h" >/dev/null 2>&1 || true
 
 # 5. Build and launch Docker container using cached base image
 export DOCKER_BUILDKIT=0
