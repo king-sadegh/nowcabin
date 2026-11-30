@@ -285,7 +285,10 @@
                       }; background:${isSel ? '#fef9c333' : c.is_serious ? '#fef2f2' : 'var(--bg-canvas)'};">
                           <div style="display:flex; justify-content:space-between; align-items:center; gap:6px;">
                             <strong style="font-size:0.9rem;">${escapeHtml(c.full_name || 'مشاور املاک')}</strong>
-                            <span class="ltr" style="font-size:0.8rem; color:var(--text-secondary);">${escapeHtml(c.phone)}</span>
+                            <div style="display:flex; align-items:center; gap:6px;">
+                              <span class="ltr" style="font-size:0.8rem; color:var(--text-secondary);">${escapeHtml(c.phone)}</span>
+                              <button type="button" class="btn btn-outline btn-sm delete-contact-quick-btn" data-delete-contact="${c.id}" title="حذف این شماره" style="padding:1px 6px; font-size:0.72rem; color:#b91c1c; border-color:#fecaca;">🗑</button>
+                            </div>
                           </div>
                           <div style="font-size:0.76rem; color:var(--text-secondary); margin-top:2px;">
                             ${escapeHtml(c.agency_name || 'دفتر املاک')} — ${escapeHtml(c.district || '')}
@@ -362,6 +365,22 @@
       } catch (err) {
         showToast(err.message, 'error');
       }
+    });
+
+    subContainer.querySelectorAll('.delete-contact-quick-btn').forEach((btn) => {
+      btn.addEventListener('click', async (e) => {
+        e.stopPropagation();
+        const id = Number(btn.dataset.deleteContact);
+        if (!confirm('آیا از حذف این مخاطب از لیست اطمینان دارید؟')) return;
+        try {
+          await apiFetch(`/api/outreach/contacts/${id}`, { method: 'DELETE' });
+          if (selectedContactId === id) selectedContactId = null;
+          showToast('مخاطب حذف شد.', 'info');
+          renderOutreachAdminTab(rootContainer);
+        } catch (err) {
+          showToast(err.message, 'error');
+        }
+      });
     });
 
     subContainer.querySelectorAll('[data-select-contact]').forEach((el) => {
@@ -1597,6 +1616,7 @@
           <div style="display:flex; flex-wrap:wrap; gap:6px;">
             ${[
               ['all', 'همه موارد'],
+              ['divar_ext', `🧩 ثبت‌شده از اکستنشن (${toPersianDigits(stats.divarExtLeads || 0)})`],
               ['with_phone', '📱 دارای شماره موبایل'],
               ['divar_unique', '🏠 مشاورین یکتای دیوار'],
               ['without_phone', 'بدون موبایل (آماده تکمیل از دیوار)'],
@@ -1636,8 +1656,14 @@
                         (r) => `
                     <tr data-disc-row="${r.id}">
                       <td>
-                        <span class="tag ${r.source === 'divar' ? '' : 'olive'}" style="font-size:0.72rem;">
-                          ${r.source === 'divar' ? `دیوار (${toPersianDigits(r.active_ads_count)} آگهی)` : 'وب عمومی'}
+                        <span class="tag ${r.added_via_extension ? 'olive' : ''}" style="font-size:0.72rem;">
+                          ${
+                            r.added_via_extension
+                              ? '🧩 اکستنشن دیوار'
+                              : r.source === 'divar'
+                              ? `دیوار (${toPersianDigits(r.active_ads_count)} آگهی)`
+                              : 'وب عمومی'
+                          }
                         </span>
                       </td>
                       <td>
@@ -1651,9 +1677,16 @@
                         <div style="font-size:0.76rem; color:var(--text-secondary);">${escapeHtml(r.neighborhood || '')}</div>
                       </td>
                       <td>
-                        <input type="tel" class="disc-phone ltr" value="${escapeHtml(r.phone || '')}" placeholder="0912..." style="width:125px; padding:5px; border:1px solid ${
-                          r.phone ? '#86efac' : 'var(--border-medium)'
-                        }; border-radius:6px;" />
+                        <div style="display:flex; align-items:center; gap:5px;">
+                          <input type="tel" class="disc-phone ltr" value="${escapeHtml(r.phone || '')}" placeholder="0912..." style="width:120px; padding:5px; border:1px solid ${
+                            r.phone ? '#86efac' : 'var(--border-medium)'
+                          }; border-radius:6px;" />
+                          ${
+                            r.phone && (r.in_outreach_queue || r.imported_to_outreach)
+                              ? `<span title="وارد صف ارسال شده است" style="color:#16a34a; font-weight:bold; font-size:0.78rem; white-space:nowrap;">✅ در صف</span>`
+                              : ''
+                          }
+                        </div>
                         ${r.landline ? `<div class="ltr" style="font-size:0.72rem; color:var(--text-muted);">ثابت: ${escapeHtml(r.landline)}</div>` : ''}
                       </td>
                       <td>
@@ -1666,6 +1699,7 @@
                                 )}" target="_blank" class="btn btn-outline btn-sm" title="${escapeHtml(r.listing_title || '')}">مشاهده منبع ↗</a>`
                               : ''
                           }
+                          <button type="button" class="btn btn-outline btn-sm delete-disc-lead-btn" title="حذف این مورد" style="color:#b91c1c; border-color:#fecaca;">🗑</button>
                         </div>
                       </td>
                     </tr>
@@ -1868,6 +1902,22 @@
             }),
           });
           showToast(res.message, 'success');
+          await renderDiscoverySubTab(subContainer, rootContainer);
+        } catch (err) {
+          showToast(err.message, 'error');
+        }
+      });
+    });
+
+    subContainer.querySelectorAll('.delete-disc-lead-btn').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        const row = btn.closest('tr');
+        const id = row.dataset.discRow;
+        if (!confirm('آیا از حذف این مورد اطمینان دارید؟')) return;
+        try {
+          const res = await apiFetch(`/api/outreach/discovery/leads/${id}`, { method: 'DELETE' });
+          showToast(res.message || 'حذف شد.', 'info');
+          await renderDiscoverySubTab(subContainer, rootContainer);
         } catch (err) {
           showToast(err.message, 'error');
         }

@@ -146,6 +146,7 @@ router.post('/discovery/extension-capture', (req, res) => {
           full_name = CASE WHEN ? != '' THEN ? ELSE full_name END,
           agency_name = CASE WHEN ? != '' THEN ? ELSE agency_name END,
           imported_to_outreach = 1,
+          added_via_extension = 1,
           updated_at = datetime('now')
       WHERE id = ?
     `).run(phone, fullName, fullName, agencyName, agencyName, existingRow.id);
@@ -164,6 +165,8 @@ router.post('/discovery/extension-capture', (req, res) => {
     },
     { autoImportToOutreach: true }
   );
+
+  db.prepare(`UPDATE discovered_leads SET added_via_extension = 1 WHERE phone = ?`).run(phone);
 
   res.json({
     ok: true,
@@ -742,6 +745,16 @@ router.patch('/discovery/leads/:id', (req, res) => {
   }
 
   res.json({ ok: true, message: 'اطلاعات مشاور ذخیره و به لیست ارسال اضافه شد.' });
+});
+
+router.delete('/discovery/leads/:id', (req, res) => {
+  const id = Number(req.params.id);
+  const existing = db.prepare('SELECT id FROM discovered_leads WHERE id = ?').get(id);
+  if (!existing) {
+    return res.status(404).json({ error: 'ردیف مورد نظر یافت نشد.' });
+  }
+  db.prepare('DELETE FROM discovered_leads WHERE id = ?').run(id);
+  res.json({ ok: true, message: 'مورد انتخاب‌شده با موفقیت حذف شد.' });
 });
 
 router.get('/discovery/export.csv', (_req, res) => {

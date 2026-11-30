@@ -291,6 +291,10 @@ db.exec(`
   if (!omCols.includes('account_id')) {
     db.exec("ALTER TABLE outreach_messages ADD COLUMN account_id TEXT NOT NULL DEFAULT '';");
   }
+  const dlCols = db.prepare('PRAGMA table_info(discovered_leads)').all().map((c) => c.name);
+  if (!dlCols.includes('added_via_extension')) {
+    db.exec('ALTER TABLE discovered_leads ADD COLUMN added_via_extension INTEGER NOT NULL DEFAULT 0;');
+  }
   db.exec(`
     UPDATE discovered_leads SET full_name = '' WHERE full_name IN ('درخواست بیعانه', 'کپی شد') OR full_name LIKE '%درخواست بیعانه%' OR full_name LIKE '%کلاهبرداری%';
     UPDATE outreach_contacts SET full_name = '' WHERE full_name IN ('درخواست بیعانه', 'کپی شد') OR full_name LIKE '%درخواست بیعانه%' OR full_name LIKE '%کلاهبرداری%';
@@ -378,6 +382,15 @@ function seedDefaults() {
         row.id
       );
     }
+  }
+
+  // One-time cleanup of all numbers extracted from public non-Divar web sources
+  if (!getSetting('cleanup_non_divar_v1', '')) {
+    db.exec(`
+      DELETE FROM discovered_leads WHERE source != 'divar';
+      DELETE FROM outreach_contacts WHERE notes LIKE '%(وب)%';
+    `);
+    setSetting('cleanup_non_divar_v1', 'done');
   }
 
   // Ensure admin user exists

@@ -1496,6 +1496,8 @@ class LeadDiscoveryEngine {
       conditions.push("phone != ''");
     } else if (filter === 'divar_unique') {
       conditions.push("source = 'divar'");
+    } else if (filter === 'divar_ext') {
+      conditions.push('added_via_extension = 1');
     } else if (filter === 'web_phones') {
       conditions.push("source = 'web' AND phone != ''");
     } else if (filter === 'without_phone') {
@@ -1517,9 +1519,12 @@ class LeadDiscoveryEngine {
 
     const leads = db
       .prepare(`
-        SELECT * FROM discovered_leads
+        SELECT
+          d.*,
+          (CASE WHEN d.phone != '' AND EXISTS(SELECT 1 FROM outreach_contacts oc WHERE oc.phone = d.phone) THEN 1 ELSE 0 END) AS in_outreach_queue
+        FROM discovered_leads d
         ${where}
-        ORDER BY (CASE WHEN phone != '' THEN 0 ELSE 1 END), active_ads_count DESC, id DESC
+        ORDER BY (CASE WHEN d.phone != '' THEN 0 ELSE 1 END), d.active_ads_count DESC, d.id DESC
         LIMIT ?
       `)
       .all(...params, Math.min(300, Math.max(20, Number(limit) || 150)));
@@ -1530,6 +1535,7 @@ class LeadDiscoveryEngine {
           COUNT(*) AS total_leads,
           SUM(CASE WHEN phone != '' THEN 1 ELSE 0 END) AS with_mobile,
           SUM(CASE WHEN source = 'divar' THEN 1 ELSE 0 END) AS divar_agents,
+          SUM(CASE WHEN added_via_extension = 1 THEN 1 ELSE 0 END) AS divar_ext_leads,
           SUM(CASE WHEN source = 'web' THEN 1 ELSE 0 END) AS web_leads,
           SUM(CASE WHEN imported_to_outreach = 1 THEN 1 ELSE 0 END) AS imported_count
         FROM discovered_leads
@@ -1545,6 +1551,7 @@ class LeadDiscoveryEngine {
         totalLeads: Number(stats?.total_leads || 0),
         withMobile: Number(stats?.with_mobile || 0),
         divarAgents: Number(stats?.divar_agents || 0),
+        divarExtLeads: Number(stats?.divar_ext_leads || 0),
         webLeads: Number(stats?.web_leads || 0),
         importedCount: Number(stats?.imported_count || 0),
       },
