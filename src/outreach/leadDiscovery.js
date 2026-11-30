@@ -1087,13 +1087,20 @@ class LeadDiscoveryEngine {
     const titleMatch = String(htmlOrText).match(/<title[^>]*>([^<]+)<\/title>/i);
     const title = overrideTitle || (titleMatch ? titleMatch[1].replace(/\|.*$/, '').trim() : '');
 
-    let agencyName = fallbackAgency || '';
+    const cleanDivarAgencyName = (raw) =>
+      String(raw || '')
+        .replace(/همهٔ?\s*[آا]گهی[\s\u200c]*ها[\s\S]*$/g, '')
+        .replace(/(?:پروفایل\s*مشاور\s*املاک|فعالیت\s*از|مشاهده\s*همه|تایید\s*هویت)[\s\S]*$/g, '')
+        .replace(/[\s|،,]+$/, '')
+        .trim();
+
+    let agencyName = cleanDivarAgencyName(fallbackAgency || '');
 
     // 1. Check structured Divar metaRows for agency name first
     if (Array.isArray(metaRows)) {
       for (const row of metaRows) {
         const lbl = String(row?.label || '').trim();
-        const val = String(row?.value || '').trim();
+        const val = cleanDivarAgencyName(row?.value || '');
         if (/^(?:آژانس\s+املاک|دفتر\s+املاک|دپارتمان)$/.test(lbl) && val && !/فعالیت از/.test(val)) {
           agencyName = val.startsWith('املاک') || val.startsWith('مسکن') || val.startsWith('دپارتمان')
             ? val
@@ -1107,7 +1114,7 @@ class LeadDiscoveryEngine {
     if (!agencyName) {
       const profileAgencyMatch = readable.match(/پروفایل مشاور املاک\s*\n+\s*([^\n|]{2,40})/);
       if (profileAgencyMatch && profileAgencyMatch[1]) {
-        agencyName = profileAgencyMatch[1].trim();
+        agencyName = cleanDivarAgencyName(profileAgencyMatch[1]);
       }
     }
 
@@ -1119,7 +1126,7 @@ class LeadDiscoveryEngine {
       for (const rx of agencyPatterns) {
         const m = combinedText.match(rx);
         if (m && m[1]) {
-          const val = m[1].trim().split(/\n|\||،/)[0].trim();
+          const val = cleanDivarAgencyName(m[1].trim().split(/\n|\||،/)[0]);
           if (val && val.length <= 36 && !/دیوار|تهران|آپارتمان|فروش|فعالیت از/.test(val)) {
             agencyName = val.startsWith('املاک') || val.startsWith('مسکن') ? val : `املاک ${val}`;
             break;
@@ -1127,6 +1134,8 @@ class LeadDiscoveryEngine {
         }
       }
     }
+
+    agencyName = cleanDivarAgencyName(agencyName);
 
     // Extract agent's personal name from metaRows, description ("توضیحات"), or post body
     const fullName = extractAgentNameFromDivarText(readable, {

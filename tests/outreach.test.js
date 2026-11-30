@@ -179,6 +179,16 @@ async function runTests() {
   assert.equal(parsedDivarPost.fullName, 'سعیدی');
   assert.equal(parsedDivarPost.agencyName, 'املاک بزرگ پارمیس');
 
+  const gluedAgencyPost = leadDiscoveryEngine._parseDivarPublicPostHtml('آپارتمان ۱۰۰ متری', {
+    districtLabel: 'منطقه 1',
+    neighborhoodName: 'نیاوران',
+    postUrl: 'https://divar.ir/v/test-glued',
+    revealedPhone: divarTestPhone,
+    metaRows: [{ label: 'آژانس املاک', value: 'املاک ایوانهمه آگهی‌ها' }],
+  });
+  assert.equal(gluedAgencyPost.agencyName, 'املاک ایوان');
+  assert.equal(gluedAgencyPost.fullName, '');
+
   leadDiscoveryEngine.upsertDiscoveredLead(parsedDivarPost, { autoImportToOutreach: true });
 
   const enrichedContact = db

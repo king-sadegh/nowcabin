@@ -70,7 +70,9 @@
         row.querySelector('.kt-base-row__end, .kt-unexpandable-row__value') ||
         (row.children.length > 1 ? row.lastElementChild : null);
       const label = (labelEl?.innerText || '').trim();
-      const value = (valueEl && valueEl !== labelEl ? valueEl.innerText || '' : '').trim();
+      const value = (valueEl && valueEl !== labelEl ? valueEl.innerText || '' : '')
+        .replace(/همهٔ?\s*[آا]گهی[\s\u200c]*ها[\s\S]*$/g, '')
+        .trim();
       if (label && value && label.length <= 40 && value.length <= 80) {
         metaRows.push({ label, value });
       }
