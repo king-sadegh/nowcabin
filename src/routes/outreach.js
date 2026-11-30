@@ -8,6 +8,7 @@ const { requireRole } = require('../auth');
 const { outreachManager } = require('../outreach/outreachManager');
 const { vlessTunnel } = require('../outreach/vlessTunnel');
 const { leadDiscoveryEngine } = require('../outreach/leadDiscovery');
+const { divarSession } = require('../outreach/divarSession');
 const { evaluateAgentReply, renderCampaignTemplate } = require('../outreach/ruleEngine');
 
 const router = express.Router();
