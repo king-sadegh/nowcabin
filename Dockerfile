@@ -14,7 +14,11 @@ RUN set -e; \
 
 # Layer 2: Chromium headless WebGL runtime (cached separately so code pushes stay <20s)
 RUN set -e; \
-    APT_OPTS="-o Acquire::ForceIPv4=true -o Acquire::http::Timeout=15 -o Acquire::Retries=2"; \
+    if node -e "fetch('http://mirror.arvancloud.ir/debian/', {signal:AbortSignal.timeout(8000)}).then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"; then \
+      find /etc/apt -type f \( -name "*.list" -o -name "*.sources" \) -exec sed -i 's|http://deb.debian.org/debian|http://mirror.arvancloud.ir/debian|g; s|http://security.debian.org/debian-security|http://mirror.arvancloud.ir/debian-security|g' {} + 2>/dev/null || true; \
+    fi; \
+    rm -rf /var/lib/apt/lists/*; \
+    APT_OPTS="-o Acquire::ForceIPv4=true -o Acquire::http::Timeout=20 -o Acquire::Retries=3"; \
     apt-get $APT_OPTS update && \
     apt-get $APT_OPTS install -y --no-install-recommends chromium && \
     rm -rf /var/lib/apt/lists/*
