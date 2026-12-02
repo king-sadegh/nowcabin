@@ -14,9 +14,9 @@ RUN set -e; \
 
 # Layer 2: Chromium headless WebGL runtime (cached separately so code pushes stay <20s)
 RUN set -e; \
-    APT_OPTS="-o Acquire::ForceIPv4=true -o Acquire::http::Timeout=20 -o Acquire::Retries=2"; \
+    APT_OPTS="-o Acquire::ForceIPv4=true -o Acquire::http::Timeout=20 -o Acquire::Retries=1 -o Debug::Acquire::gpgv=true"; \
     UPDATED=0; \
-    for MIRROR in "http://mirror.arvancloud.ir/debian" "http://ftp.de.debian.org/debian" "http://ftp.nl.debian.org/debian" "http://deb.debian.org/debian"; do \
+    for MIRROR in "http://mirror.arvancloud.ir/debian" "http://deb.debian.org/debian"; do \
       if [ "$MIRROR" = "http://mirror.arvancloud.ir/debian" ]; then SEC_MIRROR="http://mirror.arvancloud.ir/debian-security"; else SEC_MIRROR="http://security.debian.org/debian-security"; fi; \
       echo "Trying Debian mirror: $MIRROR ($SEC_MIRROR)"; \
       printf "Types: deb\nURIs: %s\nSuites: bookworm bookworm-updates\nComponents: main\nSigned-By: /usr/share/keyrings/debian-archive-keyring.gpg\n\nTypes: deb\nURIs: %s\nSuites: bookworm-security\nComponents: main\nSigned-By: /usr/share/keyrings/debian-archive-keyring.gpg\n" "$MIRROR" "$SEC_MIRROR" > /etc/apt/sources.list.d/debian.sources; \
@@ -24,7 +24,7 @@ RUN set -e; \
       if apt-get $APT_OPTS update; then UPDATED=1; break; fi; \
     done; \
     [ "$UPDATED" = "1" ] && \
-    apt-get $APT_OPTS install -y --no-install-recommends chromium && \
+    apt-get -o Acquire::ForceIPv4=true -o Acquire::http::Timeout=20 -o Acquire::Retries=2 install -y --no-install-recommends chromium && \
     rm -rf /var/lib/apt/lists/*
 
 # Layer 3: Xray-core for direct vless:// WhatsApp proxy support (uses Node fetch + Python zipfile, no apt-get needed)
