@@ -19,7 +19,7 @@ RUN set -e; \
     for MIRROR in "http://mirror.arvancloud.ir/debian" "http://ftp.de.debian.org/debian" "http://ftp.nl.debian.org/debian" "http://deb.debian.org/debian"; do \
       if [ "$MIRROR" = "http://mirror.arvancloud.ir/debian" ]; then SEC_MIRROR="http://mirror.arvancloud.ir/debian-security"; else SEC_MIRROR="http://security.debian.org/debian-security"; fi; \
       echo "Trying Debian mirror: $MIRROR ($SEC_MIRROR)"; \
-      find /etc/apt -type f \( -name "*.list" -o -name "*.sources" \) -exec sed -i -E "s|https?://[^/]+/debian-security|$SEC_MIRROR|g; s|https?://[^/]+/debian([^-\w]|$)|$MIRROR\1|g" {} + 2>/dev/null || true; \
+      printf "Types: deb\nURIs: %s\nSuites: bookworm bookworm-updates\nComponents: main\nSigned-By: /usr/share/keyrings/debian-archive-keyring.gpg\n\nTypes: deb\nURIs: %s\nSuites: bookworm-security\nComponents: main\nSigned-By: /usr/share/keyrings/debian-archive-keyring.gpg\n" "$MIRROR" "$SEC_MIRROR" > /etc/apt/sources.list.d/debian.sources; \
       rm -rf /var/lib/apt/lists/*; \
       if apt-get $APT_OPTS update; then UPDATED=1; break; fi; \
     done; \
