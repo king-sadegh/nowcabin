@@ -19,7 +19,8 @@ document.addEventListener('DOMContentLoaded', () => {
   let pendingPhone = '';
 
   const urlRole = new URLSearchParams(window.location.search).get('role');
-  if (['customer', 'agent', 'admin'].includes(urlRole)) {
+  const isAdminRoute = window.location.pathname === '/admin' || window.location.pathname === '/admin/' || urlRole === 'admin';
+  if (['customer', 'agent'].includes(urlRole)) {
     selectedAuthRole = urlRole;
   }
 
@@ -31,9 +32,15 @@ document.addEventListener('DOMContentLoaded', () => {
   }
 
   // ---------- Auth UI ----------
+  const authHeadingText = document.getElementById('authHeadingText');
+  const authSubtitleText = document.getElementById('authSubtitleText');
+  const authRoleTabsWrap = document.getElementById('authRoleTabs');
   const roleTabs = document.querySelectorAll('#authRoleTabs .role-tab');
   const extraFields = document.getElementById('extraRegisterFields');
   const agentExtraFields = document.getElementById('agentExtraFields');
+  const adminLoginForm = document.getElementById('adminLoginForm');
+  const adminUsernameInput = document.getElementById('adminUsername');
+  const adminPasswordInput = document.getElementById('adminPassword');
   const otpRequestForm = document.getElementById('otpRequestForm');
   const otpVerifyForm = document.getElementById('otpVerifyForm');
   const authPhoneInput = document.getElementById('authPhone');
@@ -41,12 +48,25 @@ document.addEventListener('DOMContentLoaded', () => {
   const otpCodeInput = document.getElementById('otpCodeInput');
 
   function syncRoleTabsUI() {
+    if (isAdminRoute) {
+      if (authHeadingText) authHeadingText.textContent = 'ورود به پنل مدیریت';
+      if (authSubtitleText) authSubtitleText.textContent = 'نام کاربری و رمز عبور مدیریت را وارد کنید.';
+      if (authRoleTabsWrap) authRoleTabsWrap.style.display = 'none';
+      if (adminLoginForm) adminLoginForm.style.display = 'block';
+      otpRequestForm.style.display = 'none';
+      otpVerifyForm.style.display = 'none';
+      return;
+    }
+
+    if (authHeadingText) authHeadingText.textContent = 'ورود / ثبت‌نام در پنل کاربری';
+    if (authSubtitleText) authSubtitleText.textContent = 'شماره همراه خود را برای دریافت کد تایید پیامکی وارد کنید.';
+    if (authRoleTabsWrap) authRoleTabsWrap.style.display = 'flex';
+    if (adminLoginForm) adminLoginForm.style.display = 'none';
+
     roleTabs.forEach((btn) => {
       btn.classList.toggle('active', btn.dataset.role === selectedAuthRole);
     });
-    if (selectedAuthRole === 'admin') {
-      extraFields.style.display = 'none';
-    } else if (selectedAuthRole === 'agent') {
+    if (selectedAuthRole === 'agent') {
       extraFields.style.display = 'block';
       agentExtraFields.style.display = 'block';
     } else {
@@ -55,35 +75,30 @@ document.addEventListener('DOMContentLoaded', () => {
     }
   }
 
-  async function directLoginAs(role, phone) {
-    try {
-      const data = await apiFetch('/api/auth/demo-login', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ role, phone }),
-      });
-      showToast(data.message || 'ورود با موفقیت انجام شد.', 'success');
-      await loadAppState();
-    } catch (err) {
-      showToast(err.message, 'error');
-    }
+  if (adminLoginForm) {
+    adminLoginForm.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      try {
+        const data = await apiFetch('/api/auth/admin-login', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            username: adminUsernameInput.value,
+            password: adminPasswordInput.value,
+          }),
+        });
+        showToast(data.message || 'ورود به پنل مدیریت با موفقیت انجام شد.', 'success');
+        await loadAppState();
+      } catch (err) {
+        showToast(err.message, 'error');
+      }
+    });
   }
 
   roleTabs.forEach((btn) => {
     btn.addEventListener('click', () => {
       selectedAuthRole = btn.dataset.role;
       syncRoleTabsUI();
-      if (selectedAuthRole === 'admin') {
-        directLoginAs('admin', '09225603574');
-      }
-    });
-  });
-
-  document.querySelectorAll('[data-demo-phone]').forEach((btn) => {
-    btn.addEventListener('click', () => {
-      selectedAuthRole = btn.dataset.demoRole;
-      syncRoleTabsUI();
-      directLoginAs(btn.dataset.demoRole, btn.dataset.demoPhone);
     });
   });
 
@@ -98,11 +113,6 @@ document.addEventListener('DOMContentLoaded', () => {
           role: selectedAuthRole,
         }),
       });
-      if (data.directLogin) {
-        showToast(data.message || 'ورود با موفقیت انجام شد.', 'success');
-        await loadAppState();
-        return;
-      }
       pendingPhone = data.phone;
       otpRequestForm.style.display = 'none';
       otpVerifyForm.style.display = 'block';

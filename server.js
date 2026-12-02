@@ -90,6 +90,9 @@ app.get(['/changes', '/gallery.html', '/gallery'], (_req, res) => {
 app.get('/panel', (_req, res) => {
   res.sendFile(path.join(config.ROOT_DIR, 'public', 'panel.html'));
 });
+app.get(['/admin', '/admin/'], (_req, res) => {
+  res.sendFile(path.join(config.ROOT_DIR, 'public', 'panel.html'));
+});
 
 // Global error handler (including Multer file upload errors)
 app.use((err, _req, res, _next) => {
