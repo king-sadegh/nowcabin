@@ -14,7 +14,8 @@ RUN set -e; \
 
 # Layer 2: Chromium headless WebGL runtime (cached separately so code pushes stay <20s)
 RUN set -e; \
-    APT_OPTS="-o Acquire::ForceIPv4=true -o Acquire::http::Timeout=20 -o Acquire::Retries=1 -o Debug::Acquire::gpgv=true"; \
+    chmod 1777 /tmp; \
+    APT_OPTS="-o Acquire::ForceIPv4=true -o Acquire::http::Timeout=20 -o Acquire::Retries=2 -o APT::Sandbox::User=root"; \
     UPDATED=0; \
     for MIRROR in "http://mirror.arvancloud.ir/debian" "http://deb.debian.org/debian"; do \
       if [ "$MIRROR" = "http://mirror.arvancloud.ir/debian" ]; then SEC_MIRROR="http://mirror.arvancloud.ir/debian-security"; else SEC_MIRROR="http://security.debian.org/debian-security"; fi; \
@@ -24,7 +25,7 @@ RUN set -e; \
       if apt-get $APT_OPTS update; then UPDATED=1; break; fi; \
     done; \
     [ "$UPDATED" = "1" ] && \
-    apt-get -o Acquire::ForceIPv4=true -o Acquire::http::Timeout=20 -o Acquire::Retries=2 install -y --no-install-recommends chromium && \
+    apt-get $APT_OPTS install -y --no-install-recommends chromium && \
     rm -rf /var/lib/apt/lists/*
 
 # Layer 3: Xray-core for direct vless:// WhatsApp proxy support (uses Node fetch + Python zipfile, no apt-get needed)
