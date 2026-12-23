@@ -32,7 +32,7 @@ RUN set -e; \
 RUN set -e; \
     ARCH=$(uname -m); \
     if [ "$ARCH" = "aarch64" ] || [ "$ARCH" = "arm64" ]; then export XRAY_FILE="Xray-linux-arm64-v8a.zip"; else export XRAY_FILE="Xray-linux-64.zip"; fi; \
-    node -e "fetch('https://github.com/XTLS/Xray-core/releases/latest/download/' + process.env.XRAY_FILE, {signal:AbortSignal.timeout(60000)}).then(r=>{if(!r.ok)throw new Error('HTTP '+r.status);return r.arrayBuffer()}).then(b=>require('fs').writeFileSync('/tmp/xray.zip',Buffer.from(b)))" && \
+    node -e "(async()=>{const u='https://github.com/XTLS/Xray-core/releases/latest/download/'+process.env.XRAY_FILE;for(let i=1;i<=2;i++){try{const r=await fetch(u,{signal:AbortSignal.timeout(180000)});if(!r.ok)throw new Error('HTTP '+r.status);require('fs').writeFileSync('/tmp/xray.zip',Buffer.from(await r.arrayBuffer()));process.exit(0);}catch(e){console.error('Xray attempt',i,e.message);if(i===2)process.exit(1);}}})()" && \
     python3 -c "import zipfile; z=zipfile.ZipFile('/tmp/xray.zip'); z.extract('xray','/usr/local/bin'); z.close()" && \
     chmod +x /usr/local/bin/xray && \
     rm -f /tmp/xray.zip && \

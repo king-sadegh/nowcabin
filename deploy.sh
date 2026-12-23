@@ -64,7 +64,7 @@ mkdir -p data uploads
 # 4. Free disk space from dangling images / build cache / logs before building
 docker container prune -f >/dev/null 2>&1 || true
 docker image prune -f >/dev/null 2>&1 || true
-docker builder prune -af >/dev/null 2>&1 || docker builder prune -f >/dev/null 2>&1 || true
+docker builder prune -f --filter "until=2h" >/dev/null 2>&1 || true
 truncate -s 0 /var/lib/docker/containers/*/*-json.log 2>/dev/null || true
 apt-get clean >/dev/null 2>&1 || true
 rm -rf /var/log/*.gz /var/log/*.[0-9] 2>/dev/null || true
