@@ -168,6 +168,10 @@ class DivarSessionClient {
         this.status = 'challenge_detected';
         this.lastError = 'صفحه دیوار کپچا/تایید انسان نمایش داده است؛ عملیات خودکار متوقف شد.';
       } else {
+        const ctxCookies = await this.context.cookies('https://divar.ir').catch(() => []);
+        const hasHttpOnlyToken = ctxCookies.some(
+          (c) => /^(?:token|did|session|auth)$/i.test(c.name) && String(c.value || '').length > 10
+        );
         const stateInfo = await this.page.evaluate(() => {
           const cookies = document.cookie || '';
           const hasTokenCookie = /token=|did=|Authorization/i.test(cookies);
@@ -195,7 +199,7 @@ class DivarSessionClient {
 
         if (stateInfo.hasOtpModal) {
           this.status = 'otp_required';
-        } else if (stateInfo.isLogged) {
+        } else if (stateInfo.isLogged || hasHttpOnlyToken) {
           this.status = 'logged_in';
           if (stateInfo.storedPhone) this.loggedPhone = stateInfo.storedPhone;
         } else {
@@ -417,7 +421,7 @@ class DivarSessionClient {
    * Opens a single Divar post in Chromium, extracts Agent Name + Agency Name + Description,
    * and if logged in (and within safe daily reveal cap & no CAPTCHA), clicks "اطلاعات تماس" to read the phone number.
    */
-  async inspectPostAndMaybeRevealPhone(relHref, { revealContact = true, dailyRevealLimit = 35 } = {}) {
+  async inspectPostAndMaybeRevealPhone(relHref, { revealContact = true, dailyRevealLimit = 120 } = {}) {
     if (!this.page || this.page.isClosed()) {
       await this.start();
     }
@@ -439,15 +443,38 @@ class DivarSessionClient {
       }
 
       let revealedPhone = '';
-      if (
-        revealContact &&
-        this.status === 'logged_in' &&
-        this.contactsRevealedToday < dailyRevealLimit
-      ) {
-        const contactBtn = this.page.getByText('اطلاعات تماس', { exact: true }).first();
-        if ((await contactBtn.count()) > 0 && (await contactBtn.isVisible().catch(() => false))) {
-          await contactBtn.click().catch(() => {});
-          await this.page.waitForTimeout(1600);
+      let needsLogin = false;
+      if (revealContact && this.contactsRevealedToday < dailyRevealLimit) {
+        const btnCandidates = [
+          this.page.locator('button:has-text("اطلاعات تماس"), [role="button"]:has-text("اطلاعات تماس")').first(),
+          this.page.getByText('اطلاعات تماس', { exact: false }).first(),
+        ];
+        let contactBtn = null;
+        for (const cand of btnCandidates) {
+          if ((await cand.count().catch(() => 0)) > 0) {
+            contactBtn = cand;
+            break;
+          }
+        }
+
+        if (contactBtn) {
+          await contactBtn.scrollIntoViewIfNeeded().catch(() => {});
+          await contactBtn.click({ timeout: 5000 }).catch(() => {});
+          await this.page.waitForTimeout(1000);
+
+          // Handle any Divar rules/consent confirm button if shown
+          const agreeBtn = this.page
+            .locator('[role="dialog"] button:has-text("تایید"), [role="dialog"] button:has-text("موافقم"), [role="dialog"] button:has-text("متوجه شدم")')
+            .first();
+          if ((await agreeBtn.count().catch(() => 0)) > 0 && (await agreeBtn.isVisible().catch(() => false))) {
+            await agreeBtn.click({ timeout: 3000 }).catch(() => {});
+          }
+
+          await this.page
+            .waitForSelector('a[href^="tel:"], .expandable-box, .kt-unexpandable-row__action, [role="dialog"] input', {
+              timeout: 4500,
+            })
+            .catch(() => {});
 
           // Respect any rate-limit or CAPTCHA gate immediately without bypassing
           if (await this.hasVisibleChallenge()) {
@@ -455,20 +482,49 @@ class DivarSessionClient {
             return { challenge: true };
           }
 
-          // Extract tel: link or visible 09... number revealed on page
-          revealedPhone = await this.page.evaluate(() => {
-            const telLink = document.querySelector('a[href^="tel:"]');
-            if (telLink) {
-              return (telLink.getAttribute('href') || '').replace(/^tel:/i, '').trim();
-            }
-            const copyTexts = Array.from(document.querySelectorAll('a, p, span, div'))
-              .map((el) => (el.innerText || '').trim())
-              .filter((t) => t.length >= 10 && t.length <= 20 && /^(?:\+98|09|۰۹)[0-9۰-۹\s\-]{8,14}$/.test(t));
-            return copyTexts[0] || '';
+          // Check if Divar prompted for login
+          const loginPrompted = await this.page.evaluate(() => {
+            const dlgText = (document.querySelector('[role="dialog"], .kt-modal')?.innerText || '');
+            return /شمارهٔ?\s*موبایل\s*خود\s*را\s*وارد|ورود\s*به\s*حساب\s*کاربری/i.test(dlgText);
           });
+          if (loginPrompted) {
+            needsLogin = true;
+            this.status = 'ready';
+            await this.page.keyboard.press('Escape').catch(() => {});
+          } else {
+            // Extract tel: link or visible 09... number revealed on page
+            revealedPhone = await this.page.evaluate(() => {
+              const toEn = (s) =>
+                String(s || '')
+                  .replace(/[۰-۹]/g, (d) => '۰۱۲۳۴۵۶۷۸۹'.indexOf(d))
+                  .replace(/[٠-٩]/g, (d) => '٠١٢٣٤٥٦٧٨٩'.indexOf(d));
 
-          if (revealedPhone) {
-            this.contactsRevealedToday++;
+              const telLinks = Array.from(document.querySelectorAll('a[href^="tel:"]'));
+              for (const telLink of telLinks) {
+                const raw = toEn((telLink.getAttribute('href') || '').replace(/^tel:/i, '') || telLink.innerText || '');
+                const m = raw.match(/(?:\+98|0)?9\d{9}/);
+                if (m) return m[0];
+              }
+
+              const boxes = Array.from(
+                document.querySelectorAll('.expandable-box, .kt-unexpandable-row__value-box, .kt-unexpandable-row__action, [role="dialog"]')
+              );
+              for (const box of boxes) {
+                const raw = toEn(box.innerText || '');
+                const m = raw.match(/(?:\+98|0)9\d{2}[\s\-]?\d{3}[\s\-]?\d{4}/);
+                if (m) return m[0].replace(/[\s\-]/g, '');
+              }
+
+              const copyTexts = Array.from(document.querySelectorAll('a, p, span, div'))
+                .map((el) => toEn((el.innerText || '').trim()))
+                .filter((t) => t.length >= 10 && t.length <= 24 && /^(?:\+98|09)\d[\d\s\-]{7,13}$/.test(t));
+              return copyTexts[0] ? copyTexts[0].replace(/[\s\-]/g, '') : '';
+            });
+
+            if (revealedPhone) {
+              this.status = 'logged_in';
+              this.contactsRevealedToday++;
+            }
           }
         }
       }
@@ -525,6 +581,7 @@ class DivarSessionClient {
 
       return {
         challenge: false,
+        needsLogin,
         url: fullUrl,
         title: pageData.title,
         descriptionText: pageData.descriptionText || '',

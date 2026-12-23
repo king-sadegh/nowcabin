@@ -986,16 +986,23 @@ class LeadDiscoveryEngine {
           cardAgency = cardAgencyMatch[0].replace(/\s+در\s+.*$/, '').trim();
         }
 
-        // Open post in Chromium (and click "اطلاعات تماس" if user logged into Divar & within safe daily limit)
+        // Open post in Chromium and click "اطلاعات تماس" to extract phone + agent details
         const postDetail = await divarSession.inspectPostAndMaybeRevealPhone(card.href, {
-          revealContact: divarSession.status === 'logged_in',
-          dailyRevealLimit: 40,
+          revealContact: divarSession.status !== 'challenge_detected',
+          dailyRevealLimit: 120,
         });
         jobState.pagesScanned++;
 
         if (postDetail.challenge) {
           this._appendJobLog(jobState, `🛑 دیوار هنگام مشاهده تماس کپچا نشان داد؛ ادامه کلیک تماس متوقف شد.`);
           break;
+        }
+        if (postDetail.needsLogin && !jobState._divarLoginWarned) {
+          jobState._divarLoginWarned = true;
+          this._appendJobLog(
+            jobState,
+            `⚠️ برای مشاهده شماره تماس آگهی‌ها در دیوار، لطفاً از بخش «اتصال دیوار» با شماره موبایل خود وارد شوید.`
+          );
         }
 
         const parsed = this._parseDivarPublicPostHtml(postDetail.bodyText || '', {
@@ -1027,7 +1034,7 @@ class LeadDiscoveryEngine {
           }
         }
 
-        if (parsed) {
+        if (parsed && parsed.phone) {
           const r = this.upsertDiscoveredLead(parsed, { autoImportToOutreach: autoImport });
           this._recordStats(jobState, r);
           if (r.saved) addedInNb++;
@@ -1039,7 +1046,10 @@ class LeadDiscoveryEngine {
 
       if (cards.length > 0) return;
     } catch (browserErr) {
-      this._appendJobLog(jobState, `ℹ️ تلاش با درخواست مستقیم وب برای ${nb.name}...`);
+      this._appendJobLog(
+        jobState,
+        `ℹ️ خطای مرورگر دیوار در ${nb.name} (${browserErr?.message || 'unknown'}) — تلاش با درخواست مستقیم وب...`
+      );
     }
 
     // Fallback: plain HTTP SSR fetch with fixed anti-bot check (no false-positive on JS bundle strings)
@@ -1067,7 +1077,7 @@ class LeadDiscoveryEngine {
         neighborhoodName: nb.name,
         postUrl,
       });
-      if (parsedPost) {
+      if (parsedPost && parsedPost.phone) {
         this._recordStats(
           jobState,
           this.upsertDiscoveredLead(parsedPost, { autoImportToOutreach: autoImport })
