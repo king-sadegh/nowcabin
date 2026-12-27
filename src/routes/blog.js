@@ -241,6 +241,11 @@ router.get('/blog/:slug', (req, res) => {
   <link rel="stylesheet" href="/css/styles.css?v=20261223" />
   <script type="application/ld+json">${JSON.stringify(articleSchema)}</script>
   ${faqSchema ? `<script type="application/ld+json">${JSON.stringify(faqSchema)}</script>` : ''}
+  <style>
+    .blog-content .blog-figure { margin: 22px 0; text-align: center; }
+    .blog-content .blog-figure img, .blog-content img { width: 100%; max-height: 380px; object-fit: cover; border-radius: 12px; display: block; margin: 0 auto; }
+    .blog-content .blog-figure figcaption { font-size: 0.84rem; color: var(--text-secondary); margin-top: 8px; }
+  </style>
 </head>
 <body>
   <header class="site-header">
