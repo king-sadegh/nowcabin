@@ -277,6 +277,26 @@ db.exec(`
     created_at TEXT NOT NULL DEFAULT (datetime('now')),
     updated_at TEXT NOT NULL DEFAULT (datetime('now'))
   );
+
+  CREATE TABLE IF NOT EXISTS blog_posts (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    slug TEXT NOT NULL UNIQUE,
+    title TEXT NOT NULL,
+    meta_title TEXT NOT NULL DEFAULT '',
+    meta_description TEXT NOT NULL DEFAULT '',
+    focus_keyword TEXT NOT NULL DEFAULT '',
+    keywords_json TEXT NOT NULL DEFAULT '[]',
+    excerpt TEXT NOT NULL DEFAULT '',
+    content_html TEXT NOT NULL,
+    faq_json TEXT NOT NULL DEFAULT '[]',
+    cover_image TEXT NOT NULL DEFAULT '/assets/after-1.jpg',
+    reading_time_min INTEGER NOT NULL DEFAULT 5,
+    status TEXT NOT NULL DEFAULT 'published' CHECK(status IN ('draft', 'published')),
+    published_date TEXT NOT NULL DEFAULT '',
+    published_at TEXT NOT NULL DEFAULT (datetime('now')),
+    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+    updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+  );
 `);
 
 (() => {
