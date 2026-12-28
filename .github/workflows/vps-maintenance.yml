@@ -1,0 +1,70 @@
+name: VPS Disk Inspection & Safe Cleanup
+
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: "Maintenance mode"
+        required: true
+        default: "inspect_and_safe_clean"
+        type: choice
+        options:
+          - inspect_only
+          - inspect_and_safe_clean
+
+jobs:
+  maintenance:
+    name: Inspect & Safely Clean VPS Disk
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Run safe disk inspection and cleanup via SSH
+        uses: appleboy/ssh-action@v1.2.0
+        with:
+          host: ${{ secrets.VPS_HOST }}
+          username: ${{ secrets.VPS_USER }}
+          password: ${{ secrets.VPS_PASSWORD }}
+          port: ${{ secrets.VPS_PORT || '22' }}
+          command_timeout: 10m
+          script: |
+            set -euo pipefail
+
+            echo "=== DISK BEFORE ==="
+            df -h /
+
+            echo "=== TOP LEVEL DIRECTORIES ==="
+            du -xhd1 / 2>/dev/null | sort -h
+
+            echo "=== /var BREAKDOWN ==="
+            du -xhd1 /var 2>/dev/null | sort -h
+
+            echo "=== /www BREAKDOWN (if present) ==="
+            du -xhd2 /www 2>/dev/null | sort -h | tail -n 20 || true
+
+            echo "=== /opt /root /home BREAKDOWN ==="
+            du -xhd2 /opt /root /home 2>/dev/null | sort -h | tail -n 20 || true
+
+            echo "=== JOURNAL USAGE ==="
+            journalctl --disk-usage 2>/dev/null || true
+
+            echo "=== DOCKER CONTAINERS ==="
+            docker ps -a --format "table {{.Names}}\t{{.Image}}\t{{.Status}}\t{{.Size}}" 2>/dev/null || true
+
+            echo "=== DOCKER SYSTEM DF (BEFORE) ==="
+            docker system df 2>/dev/null || true
+
+            if [ "${{ inputs.mode }}" = "inspect_and_safe_clean" ]; then
+              echo "=== RUNNING SAFE CLEANUP ==="
+              docker builder prune -af 2>/dev/null || true
+              docker container prune -f 2>/dev/null || true
+              docker image prune -f 2>/dev/null || true
+              journalctl --vacuum-size=50M 2>/dev/null || true
+              apt-get clean 2>/dev/null || true
+              rm -rf /var/log/*.gz /var/log/*.[0-9] /var/log/*/*.gz 2>/dev/null || true
+
+              echo "=== DOCKER SYSTEM DF (AFTER) ==="
+              docker system df 2>/dev/null || true
+
+              echo "=== DISK AFTER ==="
+              df -h /
+            fi
