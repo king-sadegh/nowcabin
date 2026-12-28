@@ -48,7 +48,10 @@ jobs:
             journalctl --disk-usage 2>/dev/null || true
 
             echo "=== DOCKER CONTAINERS ==="
-            docker ps -a --format "table {{.Names}}\t{{.Image}}\t{{.Status}}\t{{.Size}}" 2>/dev/null || true
+            docker ps -a --format "table {{.Names}}\t{{.Image}}\t{{.Command}}\t{{.Ports}}\t{{.Status}}\t{{.Size}}" 2>/dev/null || true
+
+            echo "=== DOCKER IMAGES ==="
+            docker images 2>/dev/null || true
 
             echo "=== DOCKER SYSTEM DF (BEFORE) ==="
             docker system df 2>/dev/null || true
