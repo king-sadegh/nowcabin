@@ -12,6 +12,7 @@ on:
           - inspect_only
           - inspect_and_safe_clean
           - inspect_containers
+          - clean_zombie_builds
 
 jobs:
   maintenance:
@@ -67,6 +68,33 @@ jobs:
               journalctl --vacuum-size=50M 2>/dev/null || true
               apt-get clean 2>/dev/null || true
               rm -rf /var/log/*.gz /var/log/*.[0-9] /var/log/*/*.gz 2>/dev/null || true
+
+              echo "=== DOCKER SYSTEM DF (AFTER) ==="
+              docker system df 2>/dev/null || true
+
+              echo "=== DISK AFTER ==="
+              df -h /
+            fi
+
+            if [ "${{ inputs.mode }}" = "clean_zombie_builds" ]; then
+              echo "=== REMOVING STUCK 3-5 WEEK OLD BUILD CONTAINERS ==="
+              docker rm -f \
+                compassionate_yonath \
+                distracted_bohr \
+                intelligent_leavitt \
+                wizardly_cori \
+                condescending_shtern \
+                agitated_bhabha \
+                sad_morse \
+                focused_pascal 2>/dev/null || true
+
+              echo "=== PRUNING DANGLING IMAGES & BUILD CACHE ==="
+              docker image prune -f 2>/dev/null || true
+              docker builder prune -af 2>/dev/null || true
+              docker container prune -f 2>/dev/null || true
+
+              echo "=== DOCKER CONTAINERS (AFTER) ==="
+              docker ps -a --format "table {{.Names}}\t{{.Image}}\t{{.Status}}\t{{.Size}}" 2>/dev/null || true
 
               echo "=== DOCKER SYSTEM DF (AFTER) ==="
               docker system df 2>/dev/null || true
