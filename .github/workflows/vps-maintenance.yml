@@ -11,6 +11,7 @@ on:
         options:
           - inspect_only
           - inspect_and_safe_clean
+          - inspect_containers
 
 jobs:
   maintenance:
@@ -27,25 +28,27 @@ jobs:
           port: ${{ secrets.VPS_PORT || '22' }}
           command_timeout: 10m
           script: |
-            set -euo pipefail
+            set -uo pipefail
 
             echo "=== DISK BEFORE ==="
             df -h /
 
-            echo "=== TOP LEVEL DIRECTORIES ==="
-            du -xhd1 / 2>/dev/null | sort -h
+            if [ "${{ inputs.mode }}" != "inspect_containers" ]; then
+              echo "=== TOP LEVEL DIRECTORIES ==="
+              du -xhd1 / 2>/dev/null | sort -h || true
 
-            echo "=== /var BREAKDOWN ==="
-            du -xhd1 /var 2>/dev/null | sort -h
+              echo "=== /var BREAKDOWN ==="
+              du -xhd1 /var 2>/dev/null | sort -h || true
 
-            echo "=== /www BREAKDOWN (if present) ==="
-            du -xhd2 /www 2>/dev/null | sort -h | tail -n 20 || true
+              echo "=== /www BREAKDOWN (if present) ==="
+              du -xhd2 /www 2>/dev/null | sort -h | tail -n 20 || true
 
-            echo "=== /opt /root /home BREAKDOWN ==="
-            du -xhd2 /opt /root /home 2>/dev/null | sort -h | tail -n 20 || true
+              echo "=== /opt /root /home BREAKDOWN ==="
+              du -xhd2 /opt /root /home 2>/dev/null | sort -h | tail -n 20 || true
 
-            echo "=== JOURNAL USAGE ==="
-            journalctl --disk-usage 2>/dev/null || true
+              echo "=== JOURNAL USAGE ==="
+              journalctl --disk-usage 2>/dev/null || true
+            fi
 
             echo "=== DOCKER CONTAINERS ==="
             docker ps -a --format "table {{.Names}}\t{{.Image}}\t{{.Command}}\t{{.Ports}}\t{{.Status}}\t{{.Size}}" 2>/dev/null || true
