@@ -105,24 +105,18 @@ jobs:
             fi
 
             if [ "${{ inputs.mode }}" = "diagnose_sites" ]; then
-              echo "=== LISTENING PORTS (80, 443, 8080, 3000, 4000) ==="
-              ss -tulpn | grep -E ':(80|443|8080|3000|4000)\b' || true
-
-              echo "=== SYSTEMD WEB SERVICES ==="
-              systemctl status nginx caddy apache2 --no-pager 2>&1 | head -n 40 || true
-
-              echo "=== DOCKER PS -A ==="
-              docker ps -a --format "table {{.Names}}\t{{.Image}}\t{{.Ports}}\t{{.Status}}" || true
-
-              echo "=== PHYSIOVARZESH LOGS ==="
-              docker logs --tail 20 physiovarzesh-web-1 2>&1 || true
-              docker logs --tail 20 physiovarzesh-backend-1 2>&1 || true
+              echo "=== NGINX TEST ==="
+              /www/server/nginx/sbin/nginx -t 2>&1 || nginx -t 2>&1 || true
 
               echo "=== LOCAL CURL TESTS ==="
-              curl -sI --max-time 3 http://127.0.0.1:8080 | head -n 5 || echo "8080 failed"
-              curl -sI --max-time 3 http://127.0.0.1 | head -n 5 || echo "80 failed"
-              curl -skI --max-time 3 https://127.0.0.1 -H "Host: 87.248.130.21.sslip.io" | head -n 5 || echo "443 failed"
+              timeout 5 curl -sI http://127.0.0.1:8080 | head -n 10 || echo "8080 failed"
+              timeout 5 curl -sI http://127.0.0.1 -H "Host: 87.248.130.21.sslip.io" | head -n 10 || echo "80 failed"
+              timeout 5 curl -skI https://127.0.0.1 -H "Host: 87.248.130.21.sslip.io" | head -n 10 || echo "443 failed"
 
-              echo "=== NGINX / CADDY CONFIGS ==="
-              ls -la /etc/nginx/sites-enabled /etc/caddy /www/server/panel/vhost/nginx 2>/dev/null || true
+              echo "=== NGINX VHOSTS ==="
+              ls -la /www/server/panel/vhost/nginx /etc/nginx/sites-enabled 2>/dev/null || true
+              grep -rn "sslip.io\|8080" /www/server/panel/vhost/nginx /etc/nginx 2>/dev/null | head -n 30 || true
+
+              echo "=== NGINX ERROR LOG (LAST 25) ==="
+              tail -n 25 /www/wwwlogs/*error* /var/log/nginx/error.log 2>/dev/null | tail -n 30 || true
             fi
