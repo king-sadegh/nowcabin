@@ -853,6 +853,13 @@ class LeadDiscoveryEngine {
   constructor() {
     this.activeJobId = null;
     this.stopRequested = false;
+    try {
+      db.prepare(`
+        UPDATE lead_discovery_jobs
+        SET status = 'stopped', progress_label = 'متوقف‌شده (راه‌اندازی مجدد سرور)', updated_at = datetime('now')
+        WHERE status = 'running'
+      `).run();
+    } catch {}
   }
 
   getDistrictCatalog() {
@@ -1451,6 +1458,15 @@ class LeadDiscoveryEngine {
 
   stopActiveJob() {
     this.stopRequested = true;
+    if (!this.activeJobId) {
+      try {
+        db.prepare(`
+          UPDATE lead_discovery_jobs
+          SET status = 'stopped', progress_label = 'متوقف‌شده توسط مدیر', updated_at = datetime('now')
+          WHERE status = 'running'
+        `).run();
+      } catch {}
+    }
     return { ok: true };
   }
 

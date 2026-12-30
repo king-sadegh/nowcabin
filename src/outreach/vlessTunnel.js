@@ -331,9 +331,12 @@ class VlessTunnelManager {
     this.proc = proc;
     this.activeUri = val;
 
-    let stderrBuf = '';
+    let outputBuf = '';
+    proc.stdout.on('data', (chunk) => {
+      outputBuf = (outputBuf + chunk.toString('utf8')).slice(-1500);
+    });
     proc.stderr.on('data', (chunk) => {
-      stderrBuf = (stderrBuf + chunk.toString('utf8')).slice(-1000);
+      outputBuf = (outputBuf + chunk.toString('utf8')).slice(-1500);
     });
 
     proc.on('exit', (code) => {
@@ -341,7 +344,7 @@ class VlessTunnelManager {
         this.proc = null;
         if (this.status !== 'stopped') {
           this.status = 'error';
-          this.lastError = stderrBuf.trim() || `هسته Xray با کد ${code} متوقف شد.`;
+          this.lastError = outputBuf.trim() || `هسته Xray با کد ${code} متوقف شد.`;
         }
       }
     });
@@ -358,12 +361,13 @@ class VlessTunnelManager {
     });
 
     try {
-      await waitForPort(LOCAL_SOCKS_PORT, '127.0.0.1', 4500);
+      await waitForPort(LOCAL_SOCKS_PORT, '127.0.0.1', 8000);
       this.status = 'running';
       return `socks5://127.0.0.1:${LOCAL_SOCKS_PORT}`;
     } catch (err) {
+      await this.stop().catch(() => {});
       this.status = 'error';
-      this.lastError = stderrBuf.trim() || err.message;
+      this.lastError = outputBuf.trim() || err.message;
       throw new Error(`خطا در راه‌اندازی تونل پروکسی: ${this.lastError}`);
     }
   }
