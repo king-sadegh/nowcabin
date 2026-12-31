@@ -163,7 +163,9 @@ function parseProxyUriToXrayConfig(uri, localPort = LOCAL_SOCKS_PORT) {
       tag: 'proxy-out',
       protocol: 'trojan',
       settings: {
-        servers: [{ address, port, password: secret }],
+        address,
+        port,
+        password: secret,
       },
       streamSettings,
     };
