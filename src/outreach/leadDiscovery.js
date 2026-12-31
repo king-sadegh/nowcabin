@@ -1017,6 +1017,15 @@ class LeadDiscoveryEngine {
             `⚠️ برای مشاهده شماره تماس آگهی‌ها در دیوار، لطفاً از بخش «اتصال دیوار» با شماره موبایل خود وارد شوید.`
           );
         }
+        if (postDetail.rateLimited && !jobState._divarRateWarned) {
+          jobState._divarRateWarned = true;
+          this._appendJobLog(jobState, `⏳ دیوار محدودیت موقت نمایش شماره اعمال کرده است؛ دقایقی بعد دوباره تلاش کنید.`);
+          break;
+        }
+        if (!postDetail.revealedPhone && postDetail.debugReason && !jobState._divarDebugLogged) {
+          jobState._divarDebugLogged = true;
+          this._appendJobLog(jobState, `ℹ️ وضعیت استخراج از آگهی نمونه: ${postDetail.debugReason}`);
+        }
 
         const parsed = this._parseDivarPublicPostHtml(postDetail.bodyText || '', {
           districtLabel,

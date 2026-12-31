@@ -445,6 +445,8 @@ class DivarSessionClient {
 
       let revealedPhone = '';
       let needsLogin = false;
+      let rateLimited = false;
+      let debugReason = '';
       if (revealContact && this.contactsRevealedToday < dailyRevealLimit) {
         const btnCandidates = [
           this.page.locator('button:has-text("اطلاعات تماس"), [role="button"]:has-text("اطلاعات تماس")').first(),
@@ -458,24 +460,48 @@ class DivarSessionClient {
           }
         }
 
-        if (contactBtn) {
-          await contactBtn.scrollIntoViewIfNeeded().catch(() => {});
-          await contactBtn.click({ timeout: 5000 }).catch(() => {});
-          await this.page.waitForTimeout(1000);
+        if (!contactBtn) {
+          debugReason = 'دکمه «اطلاعات تماس» در صفحه یافت نشد';
+        } else {
+          let apiPhone = '';
+          let apiStatus = 0;
+          const onContactResp = async (res) => {
+            try {
+              const u = res.url();
+              if (/postcontact|contact_info/i.test(u)) {
+                apiStatus = res.status();
+                const txt = await res.text().catch(() => '');
+                const en = txt
+                  .replace(/[۰-۹]/g, (d) => '۰۱۲۳۴۵۶۷۸۹'.indexOf(d))
+                  .replace(/[٠-٩]/g, (d) => '٠١٢٣٤٥٦٧٨٩'.indexOf(d));
+                const m = en.match(/(?:\+98|0)9\d{9}/);
+                if (m) apiPhone = m[0];
+              }
+            } catch {}
+          };
+          this.page.on('response', onContactResp);
 
-          // Handle any Divar rules/consent confirm button if shown
-          const agreeBtn = this.page
-            .locator('[role="dialog"] button:has-text("تایید"), [role="dialog"] button:has-text("موافقم"), [role="dialog"] button:has-text("متوجه شدم")')
-            .first();
-          if ((await agreeBtn.count().catch(() => 0)) > 0 && (await agreeBtn.isVisible().catch(() => false))) {
-            await agreeBtn.click({ timeout: 3000 }).catch(() => {});
+          try {
+            await contactBtn.scrollIntoViewIfNeeded().catch(() => {});
+            await contactBtn.click({ timeout: 5000 }).catch(() => {});
+            await this.page.waitForTimeout(1000);
+
+            // Handle any Divar rules/consent confirm button if shown
+            const agreeBtn = this.page
+              .locator('[role="dialog"] button:has-text("تایید"), [role="dialog"] button:has-text("موافقم"), [role="dialog"] button:has-text("متوجه شدم")')
+              .first();
+            if ((await agreeBtn.count().catch(() => 0)) > 0 && (await agreeBtn.isVisible().catch(() => false))) {
+              await agreeBtn.click({ timeout: 3000 }).catch(() => {});
+            }
+
+            await this.page
+              .waitForSelector('a[href^="tel:"], .expandable-box, .kt-unexpandable-row__action, [role="dialog"] input', {
+                timeout: 4500,
+              })
+              .catch(() => {});
+          } finally {
+            this.page.off('response', onContactResp);
           }
-
-          await this.page
-            .waitForSelector('a[href^="tel:"], .expandable-box, .kt-unexpandable-row__action, [role="dialog"] input', {
-              timeout: 4500,
-            })
-            .catch(() => {});
 
           // Respect any rate-limit or CAPTCHA gate immediately without bypassing
           if (await this.hasVisibleChallenge()) {
@@ -483,48 +509,64 @@ class DivarSessionClient {
             return { challenge: true };
           }
 
-          // Check if Divar prompted for login
-          const loginPrompted = await this.page.evaluate(() => {
-            const dlgText = (document.querySelector('[role="dialog"], .kt-modal')?.innerText || '');
-            return /شمارهٔ?\s*موبایل\s*خود\s*را\s*وارد|ورود\s*به\s*حساب\s*کاربری/i.test(dlgText);
+          // Check if Divar prompted for login or rate-limited
+          const modalCheck = await this.page.evaluate(() => {
+            const dlg = document.querySelector('[role="dialog"], .kt-modal, [class*="modal"]');
+            const dlgText = (dlg?.innerText || '').trim();
+            const hasTelInput = Boolean(document.querySelector('[role="dialog"] input[type="tel"], .kt-modal input, input[placeholder*="موبایل"]'));
+            const isLogin =
+              hasTelInput ||
+              /شمارهٔ?\s*موبایل\s*خود\s*را\s*وارد|ورود\s*به\s*حساب|ابتدا\s*وارد\s*شوید|تأیید\s*شماره\s*موبایل/i.test(dlgText);
+            const isRate = /محدودیت|بیش از حد|دقایقی دیگر|ساعت دیگر|تلاش بیش از حد/i.test(dlgText);
+            return { dlgText: dlgText.slice(0, 140), isLogin, isRate };
           });
-          if (loginPrompted) {
+
+          if (apiStatus === 401 || apiStatus === 403 || modalCheck.isLogin) {
             needsLogin = true;
             this.status = 'ready';
+            debugReason = `نیاز به ورود در دیوار (HTTP ${apiStatus || '-'})`;
+            await this.page.keyboard.press('Escape').catch(() => {});
+          } else if (apiStatus === 429 || modalCheck.isRate) {
+            rateLimited = true;
+            debugReason = `محدودیت موقت دیوار (HTTP ${apiStatus || 429})`;
             await this.page.keyboard.press('Escape').catch(() => {});
           } else {
-            // Extract tel: link or visible 09... number revealed on page
-            revealedPhone = await this.page.evaluate(() => {
-              const toEn = (s) =>
-                String(s || '')
-                  .replace(/[۰-۹]/g, (d) => '۰۱۲۳۴۵۶۷۸۹'.indexOf(d))
-                  .replace(/[٠-٩]/g, (d) => '٠١٢٣٤٥٦٧٨٩'.indexOf(d));
+            // Extract from API response first, then DOM tel: link or visible 09... number
+            revealedPhone =
+              apiPhone ||
+              (await this.page.evaluate(() => {
+                const toEn = (s) =>
+                  String(s || '')
+                    .replace(/[۰-۹]/g, (d) => '۰۱۲۳۴۵۶۷۸۹'.indexOf(d))
+                    .replace(/[٠-٩]/g, (d) => '٠١٢٣٤٥٦٧٨٩'.indexOf(d));
 
-              const telLinks = Array.from(document.querySelectorAll('a[href^="tel:"]'));
-              for (const telLink of telLinks) {
-                const raw = toEn((telLink.getAttribute('href') || '').replace(/^tel:/i, '') || telLink.innerText || '');
-                const m = raw.match(/(?:\+98|0)?9\d{9}/);
-                if (m) return m[0];
-              }
+                const telLinks = Array.from(document.querySelectorAll('a[href^="tel:"]'));
+                for (const telLink of telLinks) {
+                  const raw = toEn((telLink.getAttribute('href') || '').replace(/^tel:/i, '') || telLink.innerText || '');
+                  const m = raw.match(/(?:\+98|0)?9\d{9}/);
+                  if (m) return m[0];
+                }
 
-              const boxes = Array.from(
-                document.querySelectorAll('.expandable-box, .kt-unexpandable-row__value-box, .kt-unexpandable-row__action, [role="dialog"]')
-              );
-              for (const box of boxes) {
-                const raw = toEn(box.innerText || '');
-                const m = raw.match(/(?:\+98|0)9\d{2}[\s\-]?\d{3}[\s\-]?\d{4}/);
-                if (m) return m[0].replace(/[\s\-]/g, '');
-              }
+                const boxes = Array.from(
+                  document.querySelectorAll('.expandable-box, .kt-unexpandable-row__value-box, .kt-unexpandable-row__action, [role="dialog"]')
+                );
+                for (const box of boxes) {
+                  const raw = toEn(box.innerText || '');
+                  const m = raw.match(/(?:\+98|0)9\d{2}[\s\-]?\d{3}[\s\-]?\d{4}/);
+                  if (m) return m[0].replace(/[\s\-]/g, '');
+                }
 
-              const copyTexts = Array.from(document.querySelectorAll('a, p, span, div'))
-                .map((el) => toEn((el.innerText || '').trim()))
-                .filter((t) => t.length >= 10 && t.length <= 24 && /^(?:\+98|09)\d[\d\s\-]{7,13}$/.test(t));
-              return copyTexts[0] ? copyTexts[0].replace(/[\s\-]/g, '') : '';
-            });
+                const copyTexts = Array.from(document.querySelectorAll('a, p, span, div'))
+                  .map((el) => toEn((el.innerText || '').trim()))
+                  .filter((t) => t.length >= 10 && t.length <= 24 && /^(?:\+98|09)\d[\d\s\-]{7,13}$/.test(t));
+                return copyTexts[0] ? copyTexts[0].replace(/[\s\-]/g, '') : '';
+              }));
 
             if (revealedPhone) {
               this.status = 'logged_in';
               this.contactsRevealedToday++;
+            } else {
+              debugReason = `شماره پس از کلیک یافت نشد (HTTP ${apiStatus || '-'}, ${modalCheck.dlgText || 'no-modal'})`;
             }
           }
         }
@@ -583,6 +625,8 @@ class DivarSessionClient {
       return {
         challenge: false,
         needsLogin,
+        rateLimited,
+        debugReason,
         url: fullUrl,
         title: pageData.title,
         descriptionText: pageData.descriptionText || '',
