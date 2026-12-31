@@ -144,15 +144,18 @@ function parseProxyUriToXrayConfig(uri, localPort = LOCAL_SOCKS_PORT) {
   if (isVless) {
     const encryption = params.get('encryption') || 'none';
     const flow = params.get('flow') || '';
-    const userObj = { id: secret, encryption };
-    if (flow) userObj.flow = flow;
+    const vlessSettings = {
+      address,
+      port,
+      id: secret,
+      encryption,
+    };
+    if (flow) vlessSettings.flow = flow;
 
     outbound = {
       tag: 'proxy-out',
       protocol: 'vless',
-      settings: {
-        vnext: [{ address, port, users: [userObj] }],
-      },
+      settings: vlessSettings,
       streamSettings,
     };
   } else {

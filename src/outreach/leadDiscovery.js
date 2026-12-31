@@ -974,6 +974,7 @@ class LeadDiscoveryEngine {
     try {
       const navRes = await divarSession.fetchNeighborhoodPostLinks(nb.divarSlug);
       jobState.pagesScanned++;
+      this._persistJob(jobState);
 
       if (navRes.challenge) {
         this._appendJobLog(jobState, `🛑 دیوار در ${nb.name} کپچای واقعی نمایش داد؛ با رعایت قوانین امنیتی متوقف شد.`);
@@ -981,6 +982,11 @@ class LeadDiscoveryEngine {
       }
 
       const cards = (navRes.cards || []).slice(0, 14);
+      if (cards.length === 0) {
+        this._appendJobLog(jobState, `ℹ️ دیوار (${nb.name}): آگهی‌ای در صفحه مرورگر یافت نشد.`);
+      } else {
+        this._appendJobLog(jobState, `🔍 دیوار (${nb.name}): ${cards.length} آگهی پیدا شد، در حال ورود و استخراج شماره...`);
+      }
       let addedInNb = 0;
 
       for (const card of cards) {
@@ -1046,6 +1052,7 @@ class LeadDiscoveryEngine {
           this._recordStats(jobState, r);
           if (r.saved) addedInNb++;
         }
+        this._persistJob(jobState);
 
         // Polite human delay (1.8s - 3.2s) so logged-in Divar account stays safe
         await new Promise((res) => setTimeout(res, 1800 + Math.floor(Math.random() * 1400)));
@@ -1418,18 +1425,6 @@ class LeadDiscoveryEngine {
       for (const nb of dObj.neighborhoods) {
         if (this.stopRequested) break;
 
-        if (jobState.mode === 'both' || jobState.mode === 'web') {
-          jobState.progressLabel = `🌐 جستجوی شماره‌های عمومی وب: ${dObj.label} — ${nb.name}...`;
-          this._persistJob(jobState);
-          await this.crawlPublicWebNeighborhood(dId, nb, jobState, autoImport);
-          this._appendJobLog(
-            jobState,
-            `✅ وب عمومی (${nb.name}): مجموع فعلی ${jobState.leadsFound} مشاور (${jobState.phonesFound} شماره‌دار)`
-          );
-        }
-
-        if (this.stopRequested) break;
-
         if (jobState.mode === 'both' || jobState.mode === 'divar') {
           jobState.progressLabel = `🏠 پایش مشاورین یکتای دیوار: ${dObj.label} — ${nb.name}...`;
           this._persistJob(jobState);
@@ -1437,6 +1432,18 @@ class LeadDiscoveryEngine {
           this._appendJobLog(
             jobState,
             `✅ دیوار (${nb.name}): مجموع فعلی ${jobState.leadsFound} مشاور یکتا (${jobState.phonesFound} شماره‌دار)`
+          );
+        }
+
+        if (this.stopRequested) break;
+
+        if (jobState.mode === 'both' || jobState.mode === 'web') {
+          jobState.progressLabel = `🌐 جستجوی شماره‌های عمومی وب: ${dObj.label} — ${nb.name}...`;
+          this._persistJob(jobState);
+          await this.crawlPublicWebNeighborhood(dId, nb, jobState, autoImport);
+          this._appendJobLog(
+            jobState,
+            `✅ وب عمومی (${nb.name}): مجموع فعلی ${jobState.leadsFound} مشاور (${jobState.phonesFound} شماره‌دار)`
           );
         }
       }

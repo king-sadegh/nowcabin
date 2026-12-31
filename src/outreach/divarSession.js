@@ -386,7 +386,8 @@ class DivarSessionClient {
     try {
       const url = `https://divar.ir/s/tehran/buy-apartment/${divarSlug}`;
       await this.page.goto(url, { waitUntil: 'domcontentloaded', timeout: 30000 });
-      await this.page.waitForTimeout(2200);
+      await this.page.waitForSelector('a[href*="/v/"]', { timeout: 10000 }).catch(() => {});
+      await this.page.waitForTimeout(1200);
 
       if (await this.hasVisibleChallenge()) {
         await this.refreshStatusAndScreenshot();
